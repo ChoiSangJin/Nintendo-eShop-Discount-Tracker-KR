@@ -142,11 +142,11 @@ void main() {
       expect(store.cachedAt, old); // A partial pass never claims full success.
       fail = false;
       calls.clear();
-      await repository(dio, store).refreshPrices(
-        store.readGames(),
-        priceSince: DailyCollectionPolicy.boundary(DateTime.now().toUtc()),
-        onPrices: save,
-      );
+      final resumed = GameListController(repository(dio, store), store);
+      await resumed.refresh(resumePrices: true);
+      expect(resumed.state.error, isNull);
+      expect(resumed.state.updatedAt!.isAfter(old), isTrue);
+      resumed.dispose();
       expect(calls.single.length, 30);
       expect(
         calls.single.toSet(),
