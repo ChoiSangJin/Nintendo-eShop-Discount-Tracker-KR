@@ -38,6 +38,48 @@ void main() {
   sqfliteFfiInit();
 
   test(
+    'opening the foreground database recovers while a background transaction is committing',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('catalog-opening-');
+      final path = '${dir.path}/catalog.db';
+      final writer = await CatalogDatabase.open(
+        path: path,
+        factory: databaseFactoryFfi,
+      );
+      await writer.save({'games': [], 'generation': 1});
+      final locked = Completer<void>();
+      final release = Completer<void>();
+      final pending = writer.db.transaction((tx) async {
+        await tx.update(
+          'state',
+          {
+            'value': jsonEncode({'games': [], 'generation': 2}),
+          },
+          where: 'key = ?',
+          whereArgs: ['catalog'],
+        );
+        locked.complete();
+        await release.future;
+      });
+      await locked.future;
+      final opening = CatalogDatabase.open(
+        path: path,
+        factory: databaseFactoryFfi,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      release.complete();
+      await pending;
+      final reader = await opening.timeout(const Duration(seconds: 3));
+      expect(reader.snapshot!['generation'], anyOf(1, 2));
+      await reader.reload();
+      expect(reader.snapshot!['generation'], 2);
+      await reader.close();
+      await writer.close();
+      await dir.delete(recursive: true);
+    },
+  );
+
+  test(
     'fresh catalog metadata wins over an older favorite during priority refresh',
     () async {
       final store = MemoryStore();

@@ -19,19 +19,21 @@ class CatalogDatabase {
     final dbPath =
         path ??
         '${(await getApplicationSupportDirectory()).path}/catalog_shared_v1.db';
-    final db = await (factory ?? databaseFactory).openDatabase(
-      dbPath,
-      options: OpenDatabaseOptions(
-        singleInstance: false,
-        version: 1,
-        onConfigure: (db) async {
-          await db.execute('PRAGMA busy_timeout = 0');
-        },
-        onCreate: (db, _) async {
-          await db.execute(
-            'CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-          );
-        },
+    final db = await _retryBusy(
+      () => (factory ?? databaseFactory).openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(
+          singleInstance: false,
+          version: 1,
+          onConfigure: (db) async {
+            await db.execute('PRAGMA busy_timeout = 0');
+          },
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+            );
+          },
+        ),
       ),
     );
     final result = CatalogDatabase(db);
@@ -41,7 +43,7 @@ class CatalogDatabase {
 
   // Never block sqflite's shared native queue while another connection needs
   // that same queue to commit its transaction (also applies to older Android).
-  Future<T> _retryBusy<T>(Future<T> Function() operation) async {
+  static Future<T> _retryBusy<T>(Future<T> Function() operation) async {
     for (var attempt = 0; ; attempt++) {
       try {
         return await operation();
@@ -54,7 +56,7 @@ class CatalogDatabase {
     }
   }
 
-  Future<void> reload() async {
+  Future<void> reload() => _retryBusy(() async {
     final rows = await db.query(
       'state',
       where: 'key = ?',
@@ -81,7 +83,7 @@ class CatalogDatabase {
             .toList(),
       );
     }
-  }
+  });
 
   Future<void> save(Map<String, dynamic> value) async {
     await _retryBusy(
