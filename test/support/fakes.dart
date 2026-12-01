@@ -13,6 +13,7 @@ GameItem exampleGame({
   DateTime? releaseDate,
   DateTime? end,
   String hardware = 'Nintendo Switch',
+  DateTime? priceCheckedAt,
 }) => GameItem(
   id: id,
   name: name,
@@ -23,7 +24,7 @@ GameItem exampleGame({
   releaseDate: releaseDate,
   discountEnd: end,
   hardware: hardware,
-  priceCheckedAt: DateTime.now().toUtc(),
+  priceCheckedAt: priceCheckedAt ?? DateTime.now().toUtc(),
 );
 
 class MemoryStore implements LocalStore {
@@ -35,6 +36,10 @@ class MemoryStore implements LocalStore {
   bool catalogComplete = false;
   @override
   DateTime? cachedAt;
+  @override
+  DateTime? catalogProcessedAt;
+  @override
+  String? collectionError;
   @override
   DateTime? catalogFetchedAt;
   @override
@@ -54,6 +59,9 @@ class MemoryStore implements LocalStore {
     DateTime? catalogAt,
     DateTime? catalogCheckedAt,
     bool catalogRefreshFailed = false,
+    DateTime? catalogProcessedAt,
+    String? collectionError,
+    bool pricesPartial = false,
   }) async {
     if (failWrites) throw StateError('Storage full');
     this.games = games;
@@ -62,6 +70,8 @@ class MemoryStore implements LocalStore {
     catalogFetchedAt = catalogAt ?? (catalogRefreshFailed ? null : at);
     this.catalogCheckedAt = catalogCheckedAt ?? catalogAt ?? at;
     this.catalogRefreshFailed = catalogRefreshFailed;
+    this.catalogProcessedAt = catalogProcessedAt ?? catalogFetchedAt;
+    this.collectionError = collectionError;
   }
 
   @override
@@ -87,6 +97,7 @@ class MemoryStore implements LocalStore {
 class FakeRepository implements GameRepository {
   List<GameItem> games = [exampleGame()];
   int catalogCalls = 0;
+  int priceRefreshCalls = 0;
   final metadataReuse = <bool>[];
   Object? failure;
   Exception? catalogFailure;
@@ -100,6 +111,9 @@ class FakeRepository implements GameRepository {
     List<GameItem>? metadata,
     ProgressCallback? onProgress,
     MetadataCallback? onMetadata,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   }) async {
     catalogCalls++;
     metadataReuse.add(metadata != null);
@@ -132,7 +146,11 @@ class FakeRepository implements GameRepository {
   Future<List<GameItem>> refreshPrices(
     List<GameItem> games, {
     ProgressCallback? onProgress,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   }) async {
+    priceRefreshCalls++;
     refreshed = games;
     if (priceFailure != null) throw priceFailure!;
     if (failure != null) throw failure!;

@@ -7,7 +7,7 @@ import 'support/fakes.dart';
 
 void main() {
   test(
-    'a denied price request stops queued work and never publishes partial prices',
+    'a denied price request stops queued work and reports unfinished IDs',
     () async {
       final dio = Dio();
       var requests = 0;
@@ -32,7 +32,7 @@ void main() {
         repo.refreshPrices(
           List.generate(300, (i) => exampleGame(id: '${70010000000000 + i}')),
         ),
-        throwsA(isA<DioException>()),
+        throwsA(isA<PriceRefreshException>()),
       );
       expect(requests, 1);
       dio.close();
@@ -58,7 +58,17 @@ void main() {
             }
             if (requests == 5) fifth.complete();
             handler.resolve(
-              Response(requestOptions: options, data: {'prices': []}),
+              Response(
+                requestOptions: options,
+                data: {
+                  'prices': (options.queryParameters['ids'] as String)
+                      .split(',')
+                      .map(
+                        (id) => {'title_id': id, 'sales_status': 'not_found'},
+                      )
+                      .toList(),
+                },
+              ),
             );
           },
         ),
@@ -75,7 +85,15 @@ void main() {
         expect(requests, 5);
       } finally {
         slow?.resolve(
-          Response(requestOptions: slowOptions!, data: {'prices': []}),
+          Response(
+            requestOptions: slowOptions!,
+            data: {
+              'prices': (slowOptions!.queryParameters['ids'] as String)
+                  .split(',')
+                  .map((id) => {'title_id': id, 'sales_status': 'not_found'})
+                  .toList(),
+            },
+          ),
         );
       }
       expect(await result, hasLength(150));
@@ -124,12 +142,13 @@ void main() {
               priceCounts.add(ids.length);
               data = {
                 'prices': ids
-                    .skip(1)
                     .map(
                       (id) => {
                         'title_id': id,
-                        'regular_price': {'raw_value': '10000'},
-                        'discount_price': {'raw_value': '7000'},
+                        if (id != ids.first)
+                          'regular_price': {'raw_value': '10000'},
+                        if (id != ids.first)
+                          'discount_price': {'raw_value': '7000'},
                       },
                     )
                     .toList(),
@@ -211,7 +230,9 @@ void main() {
         );
         await expectLater(
           repo.fetchCatalog(),
-          truncated ? throwsFormatException : throwsA(isA<DioException>()),
+          truncated
+              ? throwsFormatException
+              : throwsA(isA<PriceRefreshException>()),
         );
         dio.close();
       }

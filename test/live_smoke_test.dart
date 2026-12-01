@@ -213,6 +213,10 @@ class _ProxyOverrides extends HttpOverrides {
 
 class _TitleStore implements LocalStore {
   @override
+  DateTime? get catalogProcessedAt => null;
+  @override
+  String? get collectionError => null;
+  @override
   String? readKoreanTitle(String id) => null;
   @override
   Future<void> saveKoreanTitle(String id, String title) async {}

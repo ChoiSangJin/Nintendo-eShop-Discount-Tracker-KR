@@ -88,6 +88,7 @@ class GameListState {
     this.storageError,
     this.query = '',
     this.loadingPopularity = false,
+    this.loadingPriority = false,
     this.popularityError,
     this.progress,
     this.savingFavorite = false,
@@ -95,6 +96,7 @@ class GameListState {
   final List<GameItem> games;
   final Map<String, GameItem> favorites;
   final bool loading, cached, complete, loadingPopularity, savingFavorite;
+  final bool loadingPriority;
   final bool catalogRefreshFailed;
   final DateTime? updatedAt;
   final DateTime? catalogCheckedAt;
@@ -131,6 +133,7 @@ class GameListState {
     bool clearStorageError = false,
     String? query,
     bool? loadingPopularity,
+    bool? loadingPriority,
     String? popularityError,
     bool clearPopularityError = false,
     CatalogProgress? progress,
@@ -148,6 +151,7 @@ class GameListState {
     storageError: clearStorageError ? null : storageError ?? this.storageError,
     query: query ?? this.query,
     loadingPopularity: loadingPopularity ?? this.loadingPopularity,
+    loadingPriority: loadingPriority ?? this.loadingPriority,
     popularityError: clearPopularityError
         ? null
         : popularityError ?? this.popularityError,
@@ -169,6 +173,7 @@ class GameListController extends StateNotifier<GameListState> {
           },
           updatedAt: store.cachedAt,
           catalogCheckedAt: store.catalogCheckedAt,
+          error: store.collectionError,
         ),
       );
   final GameRepository repository;
@@ -178,6 +183,7 @@ class GameListController extends StateNotifier<GameListState> {
       game.hasKoreanPopularity ? game : game.withPopularityRank(null);
   void _reloadSnapshot() {
     _catalogAt = store.catalogFetchedAt;
+    _catalogProcessedAt = store.catalogProcessedAt;
     state = state.copyWith(
       games: _ranked(store.readGames().map(_koreanRanksOnly).toList()),
       complete: store.catalogComplete,
@@ -185,6 +191,8 @@ class GameListController extends StateNotifier<GameListState> {
       catalogCheckedAt: store.catalogCheckedAt,
       updatedAt: store.cachedAt,
       cached: true,
+      error: store.collectionError,
+      clearError: store.collectionError == null,
     );
   }
 
@@ -192,6 +200,128 @@ class GameListController extends StateNotifier<GameListState> {
   PopularityIndex? _popularity;
   bool _refreshing = false;
   DateTime? _catalogAt;
+  DateTime? _catalogProcessedAt;
+  final Set<String> _visibleIds = {};
+  final Map<String, DateTime> _priorityAttempts = {};
+  final List<DateTime> _catalogAttempts = [];
+  static const priorityLifetime = Duration(minutes: 30);
+
+  void setPriorityIds(Iterable<String> ids) {
+    _visibleIds
+      ..clear()
+      ..addAll(ids);
+  }
+
+  Set<String> _pricePriorityIds() => {..._visibleIds, ...state.favorites.keys};
+
+  Future<void> _applyPriceBatch(List<GameItem> games) async {
+    if (!mounted) throw StateError('가격 갱신이 취소되었습니다.');
+    final updates = {for (final game in games) game.id: game};
+    state = state.copyWith(
+      games: state.games.map((g) {
+        final price = updates[g.id];
+        if (price == null) return g;
+        final data = price.toJson();
+        return GameItem.fromJson({
+          ...g.toJson(),
+          for (final key in [
+            'regularPrice',
+            'discountPrice',
+            'discountStart',
+            'discountEnd',
+            'priceCheckedAt',
+          ])
+            key: data[key],
+        });
+      }).toList(),
+    );
+    try {
+      if (store is PriceCheckpointStore) {
+        await (store as PriceCheckpointStore).savePriceBatch(games);
+      } else {
+        await _saveCache();
+      }
+      await _syncFavorites(games);
+    } on Object {
+      if (mounted) {
+        state = state.copyWith(storageError: '확인된 가격을 기기에 저장하지 못했습니다.');
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _refreshPriorityUnlocked() async {
+    final now = _clock().toUtc();
+    final ids = _pricePriorityIds();
+    if (ids.isEmpty) return;
+    final all = {...state.favorites, for (final g in state.games) g.id: g};
+    final games = ids
+        .map((id) => all[id])
+        .whereType<GameItem>()
+        .where(
+          (g) =>
+              isStoreId(g.id) &&
+              (_priorityAttempts[g.id] == null ||
+                  now.difference(_priorityAttempts[g.id]!) >=
+                      priorityLifetime) &&
+              (g.priceCheckedAt == null ||
+                  g.priceCheckedAt!.isAfter(now) ||
+                  now.difference(g.priceCheckedAt!) >= priorityLifetime),
+        )
+        .toList();
+    if (games.isEmpty) return;
+    for (final game in games) {
+      _priorityAttempts[game.id] = now;
+    }
+    state = state.copyWith(loadingPriority: true);
+    try {
+      final priced = await repository.refreshPrices(
+        games,
+        onPrices: _applyPriceBatch,
+        priceSince: now.subtract(priorityLifetime),
+        priorityIds: _pricePriorityIds,
+      );
+      // Repository doubles or alternate providers may return a single result.
+      await _applyPriceBatch(priced);
+    } on Object {
+      if (mounted) {
+        state = state.copyWith(
+          error: '화면·관심 게임의 일부 가격을 갱신하지 못했습니다. 확인된 가격은 저장했습니다.',
+        );
+        await _saveCache();
+      }
+    } finally {
+      if (mounted) state = state.copyWith(loadingPriority: false);
+    }
+  }
+
+  Future<void> refreshPriority() async {
+    if (_refreshing || state.loadingPopularity || state.savingFavorite) return;
+    _refreshing = true;
+    final coordinated = store is CoordinatedStore
+        ? store as CoordinatedStore
+        : null;
+    var acquired = false;
+    try {
+      if (coordinated != null) {
+        acquired = await coordinated.beginCollection();
+        if (!mounted || !acquired) return;
+        _reloadSnapshot();
+      }
+      await _refreshPriorityUnlocked();
+    } on Object {
+      if (mounted) {
+        state = state.copyWith(error: '화면 가격을 확인하지 못했습니다. 저장된 가격을 표시합니다.');
+      }
+    } finally {
+      try {
+        if (acquired) await coordinated?.endCollection();
+      } finally {
+        _refreshing = false;
+      }
+    }
+  }
+
   void setQuery(String value) => state = state.copyWith(query: value.trim());
   List<GameItem> _ranked(List<GameItem> games) => _popularity == null
       ? games
@@ -244,7 +374,12 @@ class GameListController extends StateNotifier<GameListState> {
     }
   }
 
-  Future<void> refresh({bool force = true, bool fullCatalog = false}) async {
+  Future<void> refresh({
+    bool force = true,
+    bool fullCatalog = false,
+    bool prioritizeVisible = true,
+    bool resumePrices = false,
+  }) async {
     if (_refreshing || state.loadingPopularity || state.savingFavorite) return;
     _refreshing = true;
     final coordinated = store is CoordinatedStore
@@ -263,13 +398,17 @@ class GameListController extends StateNotifier<GameListState> {
         _reloadSnapshot();
       }
       final now = _clock().toUtc();
+      if (!force && prioritizeVisible && state.games.isNotEmpty) {
+        await _refreshPriorityUnlocked();
+      }
+      if (!mounted) return;
+      final processedAt =
+          _catalogProcessedAt ??
+          store.catalogProcessedAt ??
+          store.catalogFetchedAt;
       final due =
           !state.complete ||
-          DailyCollectionPolicy.isDue(
-            now,
-            store.catalogFetchedAt,
-            state.updatedAt,
-          );
+          DailyCollectionPolicy.isDue(now, processedAt, state.updatedAt);
       if (!force && !fullCatalog) {
         if (!due) {
           await _syncFavorites(state.games);
@@ -290,13 +429,38 @@ class GameListController extends StateNotifier<GameListState> {
       );
       final catalogAt = _catalogAt ?? store.catalogFetchedAt;
       final checkedAt = state.catalogCheckedAt;
+      final catalogDue = DailyCollectionPolicy.isDue(
+        now,
+        processedAt,
+        processedAt,
+      );
+      final attempts = coordinated == null
+          ? _catalogAttempts
+                .where(
+                  (at) => !at.isBefore(DailyCollectionPolicy.boundary(now)),
+                )
+                .length
+          : await coordinated.catalogAttemptsSince(
+              DailyCollectionPolicy.boundary(now),
+            );
+      if (!force && catalogDue && attempts >= 2 && state.games.isEmpty) {
+        state = state.copyWith(
+          error: '오늘 목록 자동 재시도 한도에 도달했습니다. 수동 새로고침으로 다시 확인할 수 있습니다.',
+        );
+        return;
+      }
       final reuseMetadata =
           !fullCatalog &&
           state.complete &&
           state.games.isNotEmpty &&
-          checkedAt != null &&
-          now.difference(checkedAt) >= Duration.zero &&
-          (force || !DailyCollectionPolicy.isDue(now, catalogAt, catalogAt));
+          (force || !catalogDue || attempts >= 2);
+      if (!reuseMetadata) {
+        _catalogAttempts.add(now);
+        await coordinated?.recordCatalogAttempt(now);
+      }
+      final priceSince = (force || fullCatalog) && !resumePrices
+          ? null
+          : DailyCollectionPolicy.boundary(now);
       pricePhase = reuseMetadata;
       void progress(CatalogProgress progress) {
         if (mounted) state = state.copyWith(progress: progress);
@@ -307,6 +471,9 @@ class GameListController extends StateNotifier<GameListState> {
         games = await repository.fetchCatalog(
           metadata: reuseMetadata ? state.games : null,
           onProgress: progress,
+          onPrices: _applyPriceBatch,
+          priceSince: priceSince,
+          priorityIds: _pricePriorityIds,
           onMetadata: (update) async {
             if (!mounted) throw StateError('목록 갱신이 취소되었습니다.');
             final old = {for (final game in state.games) game.id: game};
@@ -335,6 +502,9 @@ class GameListController extends StateNotifier<GameListState> {
             }
             final at = _clock().toUtc();
             _catalogAt = update.complete ? at : catalogAt;
+            // Valid partial metadata is useful daily work. Keep completeness
+            // separate so a changing upstream count cannot trigger full loops.
+            _catalogProcessedAt = at;
             state = state.copyWith(
               games: _ranked(merged.values.toList()),
               complete: true,
@@ -365,6 +535,9 @@ class GameListController extends StateNotifier<GameListState> {
         games = await repository.refreshPrices(
           state.games,
           onProgress: progress,
+          onPrices: _applyPriceBatch,
+          priceSince: priceSince,
+          priorityIds: _pricePriorityIds,
         );
       }
       if (!mounted) return;
@@ -386,6 +559,7 @@ class GameListController extends StateNotifier<GameListState> {
         complete: true,
         cached: false,
         updatedAt: _clock().toUtc(),
+        clearError: true,
       );
       await _saveCache();
       await _syncFavorites(ranked);
@@ -396,7 +570,14 @@ class GameListController extends StateNotifier<GameListState> {
           .toList();
       if (absent.isNotEmpty) {
         try {
-          await _syncFavorites(await repository.refreshPrices(absent));
+          await _syncFavorites(
+            await repository.refreshPrices(
+              absent,
+              onPrices: _applyPriceBatch,
+              priceSince: priceSince,
+              priorityIds: _pricePriorityIds,
+            ),
+          );
         } on Object {
           if (mounted) {
             state = state.copyWith(
@@ -409,7 +590,9 @@ class GameListController extends StateNotifier<GameListState> {
       if (mounted) {
         state = state.copyWith(
           cached: true,
-          error: error is FormatException
+          error: error is PriceRefreshException
+              ? '일부 가격 ${error.failedIds.length}개를 확인하지 못했습니다. 확인된 가격은 저장했으며 다음 수집에서 미확인 항목만 다시 확인합니다.'
+              : error is FormatException
               ? error.message
               : error is DioException &&
                     (error.response?.statusCode == 403 ||
@@ -420,6 +603,7 @@ class GameListController extends StateNotifier<GameListState> {
               : '게임 목록을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.',
         );
       }
+      if (mounted) await _saveCache();
     } finally {
       try {
         if (acquired) await coordinated?.endCollection();
@@ -439,6 +623,11 @@ class GameListController extends StateNotifier<GameListState> {
         catalogAt: _catalogAt ?? store.catalogFetchedAt,
         catalogCheckedAt: state.catalogCheckedAt,
         catalogRefreshFailed: state.catalogRefreshFailed,
+        catalogProcessedAt: _catalogProcessedAt ?? store.catalogProcessedAt,
+        collectionError: state.error,
+        pricesPartial:
+            state.updatedAt == null &&
+            state.games.any((g) => g.priceCheckedAt != null),
       );
     } on Object {
       if (mounted) {

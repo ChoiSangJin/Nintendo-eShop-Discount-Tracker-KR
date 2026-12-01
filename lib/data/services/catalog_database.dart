@@ -19,19 +19,21 @@ class CatalogDatabase {
     final dbPath =
         path ??
         '${(await getApplicationSupportDirectory()).path}/catalog_shared_v1.db';
-    final db = await (factory ?? databaseFactory).openDatabase(
-      dbPath,
-      options: OpenDatabaseOptions(
-        singleInstance: false,
-        version: 1,
-        onConfigure: (db) async {
-          await db.execute('PRAGMA busy_timeout = 0');
-        },
-        onCreate: (db, _) async {
-          await db.execute(
-            'CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-          );
-        },
+    final db = await _retryBusy(
+      () => (factory ?? databaseFactory).openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(
+          singleInstance: false,
+          version: 1,
+          onConfigure: (db) async {
+            await db.execute('PRAGMA busy_timeout = 0');
+          },
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+            );
+          },
+        ),
       ),
     );
     final result = CatalogDatabase(db);
@@ -41,7 +43,7 @@ class CatalogDatabase {
 
   // Never block sqflite's shared native queue while another connection needs
   // that same queue to commit its transaction (also applies to older Android).
-  Future<T> _retryBusy<T>(Future<T> Function() operation) async {
+  static Future<T> _retryBusy<T>(Future<T> Function() operation) async {
     for (var attempt = 0; ; attempt++) {
       try {
         return await operation();
@@ -54,7 +56,7 @@ class CatalogDatabase {
     }
   }
 
-  Future<void> reload() async {
+  Future<void> reload() => _retryBusy(() async {
     final rows = await db.query(
       'state',
       where: 'key = ?',
@@ -65,7 +67,23 @@ class CatalogDatabase {
         : Map<String, dynamic>.from(
             jsonDecode(rows.single['value'] as String) as Map,
           );
-  }
+    if (snapshot != null) {
+      final patches = await db.query(
+        'state',
+        where: 'key LIKE ?',
+        whereArgs: ['price:%'],
+      );
+      _applyPrices(
+        patches
+            .map(
+              (row) => Map<String, dynamic>.from(
+                jsonDecode(row['value'] as String) as Map,
+              ),
+            )
+            .toList(),
+      );
+    }
+  });
 
   Future<void> save(Map<String, dynamic> value) async {
     await _retryBusy(
@@ -86,9 +104,102 @@ class CatalogDatabase {
           'key': 'catalog',
           'value': jsonEncode(value),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await tx.delete('state', where: 'key LIKE ?', whereArgs: ['price:%']);
       }),
     );
     snapshot = value;
+  }
+
+  static const _priceKeys = [
+    'regularPrice',
+    'discountPrice',
+    'discountStart',
+    'discountEnd',
+    'priceCheckedAt',
+  ];
+
+  void _applyPrices(List<Map<String, dynamic>> patches) {
+    if (patches.isEmpty || snapshot == null || snapshot!['games'] is! List) {
+      return;
+    }
+    final updates = {for (final patch in patches) patch['id']: patch};
+    snapshot = {
+      ...snapshot!,
+      'games': [
+        for (final raw in snapshot!['games'] as List)
+          if (raw is Map)
+            if (updates[raw['id']] case final patch?)
+              {...raw, for (final key in _priceKeys) key: patch[key]}
+            else
+              raw,
+      ],
+      'prices_partial': true,
+    };
+  }
+
+  Future<void> savePriceBatch(List<Map<String, dynamic>> games) async {
+    await _retryBusy(
+      () => db.transaction((tx) async {
+        final lease = await tx.query(
+          'state',
+          where: 'key = ?',
+          whereArgs: ['lease'],
+        );
+        if (_owner == null ||
+            lease.isEmpty ||
+            (jsonDecode(lease.single['value'] as String) as Map)['owner'] !=
+                _owner) {
+          throw StateError('Collection lease was replaced');
+        }
+        final batch = tx.batch();
+        for (final game in games) {
+          batch.insert('state', {
+            'key': 'price:${game['id']}',
+            'value': jsonEncode({
+              'id': game['id'],
+              for (final key in _priceKeys) key: game[key],
+            }),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await batch.commit(noResult: true);
+      }),
+    );
+    _applyPrices(games);
+  }
+
+  Future<int> catalogAttemptsSince(DateTime boundary) async {
+    final rows = await db.query(
+      'state',
+      where: 'key = ?',
+      whereArgs: ['catalog_attempts'],
+    );
+    if (rows.isEmpty) return 0;
+    return (jsonDecode(rows.single['value'] as String) as List)
+        .map((v) => DateTime.parse(v as String))
+        .where((at) => !at.isBefore(boundary))
+        .length;
+  }
+
+  Future<void> recordCatalogAttempt(DateTime at) async {
+    final rows = await db.query(
+      'state',
+      where: 'key = ?',
+      whereArgs: ['catalog_attempts'],
+    );
+    final previous = rows.isEmpty
+        ? <dynamic>[]
+        : jsonDecode(rows.single['value'] as String) as List;
+    final recent = previous
+        .where(
+          (v) => DateTime.parse(
+            v as String,
+          ).isAfter(at.subtract(const Duration(days: 2))),
+        )
+        .toList();
+    await db.insert('state', {
+      'key': 'catalog_attempts',
+      'value': jsonEncode([...recent, at.toIso8601String()]),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<bool> acquire(DateTime now) async {

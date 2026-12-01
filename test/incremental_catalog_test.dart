@@ -14,8 +14,16 @@ void main() {
         final oldAt = DateTime.now().toUtc().subtract(const Duration(days: 4));
         final store = MemoryStore();
         await store.saveGames([
-          exampleGame(id: '70010000000001', name: '이전 제목'),
-          exampleGame(id: '70010000000002', name: '이번에 누락된 기존 게임'),
+          exampleGame(
+            id: '70010000000001',
+            name: '이전 제목',
+            priceCheckedAt: oldAt,
+          ),
+          exampleGame(
+            id: '70010000000002',
+            name: '이번에 누락된 기존 게임',
+            priceCheckedAt: oldAt,
+          ),
         ], oldAt);
         final dio = Dio();
         var priceCalls = 0;
@@ -95,7 +103,7 @@ void main() {
           store,
         );
         await controller.refresh(force: false);
-        expect(priceCalls, 1);
+        expect(priceCalls, failPrices ? 2 : 1);
         expect(controller.state.games, hasLength(3));
         expect(store.games, hasLength(3));
         expect(store.games.first.name, '변경된 공식 제목');
@@ -142,6 +150,9 @@ class _PartialRepository extends FakeRepository {
     List<GameItem>? metadata,
     ProgressCallback? onProgress,
     MetadataCallback? onMetadata,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   }) async {
     await onMetadata!(
       CatalogUpdate([
