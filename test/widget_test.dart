@@ -13,7 +13,62 @@ import 'support/fakes.dart';
 
 void main() {
   testWidgets(
-    'metadata warning keeps updated prices visible and retries the whole catalog',
+    'page navigation refreshes only stale visible prices and never triggers a catalog scan',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final now = DateTime.now().toUtc();
+      final store = MemoryStore();
+      await store.saveGames([
+        for (var i = 0; i < 40; i++)
+          exampleGame(
+            id: '${70010000000000 + i}',
+            name: '게임 ${i.toString().padLeft(2, '0')}',
+            priceCheckedAt: now.subtract(const Duration(hours: 2)),
+          ),
+      ], now);
+      final repo = FakeRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localStoreProvider.overrideWithValue(store),
+            gameRepositoryProvider.overrideWithValue(repo),
+          ],
+          child: const TrackerApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.catalogCalls, 0);
+      expect(repo.priceRefreshCalls, 1);
+      expect(
+        repo.refreshed.map((g) => g.id).toSet(),
+        store.games.take(20).map((g) => g.id).toSet(),
+      );
+      await tester.tap(find.widgetWithText(OutlinedButton, '2').first);
+      await tester.pumpAndSettle();
+      expect(repo.catalogCalls, 0);
+      expect(repo.priceRefreshCalls, 2);
+      expect(
+        repo.refreshed.map((g) => g.id).toSet(),
+        store.games.skip(20).map((g) => g.id).toSet(),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TrackerApp)),
+      );
+      await container.read(gameListProvider.notifier).refreshPriority();
+      expect(
+        repo.priceRefreshCalls,
+        2,
+      ); // Fresh prices are reused for 30 minutes.
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'compact status keeps details and catalog retry out of the game list',
     (tester) async {
       tester.view.physicalSize = const Size(430, 1200);
       tester.view.devicePixelRatio = 1;
@@ -37,46 +92,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.text('일부 게임 목록 미확인 · 확인된 신규·변경 정보는 반영하고 기존 게임은 유지합니다.'),
-        findsOneWidget,
-      );
-      expect(find.text('₩20,000'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('global-loading-barrier')),
-        findsNothing,
-      );
-      repo.catalogFailure = null;
-      await tester.tap(find.text('재시도'));
-      await tester.pumpAndSettle();
-      expect(repo.metadataReuse, [false, false]);
-      expect(
-        find.text('일부 게임 목록 미확인 · 확인된 신규·변경 정보는 반영하고 기존 게임은 유지합니다.'),
-        findsNothing,
-      );
-      await tester.pump(const Duration(seconds: 5));
-      expect(find.textContaining('마지막 전체 가격 조회'), findsNothing);
-      expect(find.textContaining('목록 확인 시도'), findsNothing);
-
-      // A new refresh shows its result briefly, even after earlier notices hid.
-      repo.catalogFailure = CatalogMetadataException(
-        const FormatException('목록 누락'),
-      );
-      await tester.tap(find.byTooltip('새로고침'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('게임 목록까지 새로고침'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('마지막 전체 가격 조회'), findsOneWidget);
-      expect(find.textContaining('목록 확인 시도'), findsOneWidget);
-      expect(
-        find.text('일부 게임 목록 미확인 · 확인된 신규·변경 정보는 반영하고 기존 게임은 유지합니다.'),
-        findsOneWidget,
-      );
-      await tester.pump(const Duration(seconds: 5));
-      expect(find.textContaining('마지막 전체 가격 조회'), findsNothing);
-      expect(find.textContaining('목록 확인 시도'), findsNothing);
       expect(find.textContaining('일부 게임 목록 미확인'), findsNothing);
       expect(find.text('₩20,000'), findsOneWidget);
+      await tester.tap(find.byTooltip('갱신 상태'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('일부 게임 목록 미확인'), findsOneWidget);
+      expect(find.textContaining('마지막 전체 가격 조회'), findsOneWidget);
+      expect(find.textContaining('다음 정기 수집 기준'), findsOneWidget);
+      repo.catalogFailure = null;
+      await tester.tap(find.text('목록 재확인'));
+      await tester.pumpAndSettle();
+      expect(repo.metadataReuse, [false, false]);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byTooltip('갱신 상태'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('일부 게임 목록 미확인'), findsNothing);
+      await tester.tap(find.text('닫기'));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },

@@ -12,7 +12,9 @@ void main() {
       () async {
         final at = DateTime.now().toUtc().subtract(const Duration(days: 4));
         final store = MemoryStore();
-        await store.saveGames([exampleGame(name: '검증한 전체 목록')], at);
+        await store.saveGames([
+          exampleGame(name: '검증한 전체 목록', priceCheckedAt: at),
+        ], at);
         final dio = Dio();
         var catalogCalls = 0, priceCalls = 0;
         dio.interceptors.add(
@@ -60,11 +62,15 @@ void main() {
                     requestOptions: options,
                     data: {
                       'prices': [
-                        {
-                          'title_id': '70010000000001',
-                          'regular_price': {'raw_value': '50000'},
-                          'discount_price': {'raw_value': '20000'},
-                        },
+                        for (final id
+                            in (options.queryParameters['ids'] as String).split(
+                              ',',
+                            ))
+                          {
+                            'title_id': id,
+                            'regular_price': {'raw_value': '50000'},
+                            'discount_price': {'raw_value': '20000'},
+                          },
                       ],
                     },
                   ),

@@ -11,6 +11,8 @@ abstract class LocalStore {
   DateTime? get cachedAt;
   DateTime? get catalogFetchedAt;
   DateTime? get catalogCheckedAt;
+  DateTime? get catalogProcessedAt;
+  String? get collectionError;
   bool get catalogRefreshFailed;
   Future<void> saveGames(
     List<GameItem> games,
@@ -18,6 +20,9 @@ abstract class LocalStore {
     DateTime? catalogAt,
     DateTime? catalogCheckedAt,
     bool catalogRefreshFailed = false,
+    DateTime? catalogProcessedAt,
+    String? collectionError,
+    bool pricesPartial = false,
   });
   Future<void> saveFavorite(GameItem game);
   Future<void> removeFavorite(String id);
@@ -30,9 +35,16 @@ abstract interface class CoordinatedStore {
   Future<void> endCollection();
   Future<DateTime?> get lastAutomaticAttempt;
   Future<void> recordAutomaticAttempt(DateTime at);
+  Future<int> catalogAttemptsSince(DateTime boundary);
+  Future<void> recordCatalogAttempt(DateTime at);
 }
 
-class HiveLocalStore implements LocalStore, CoordinatedStore {
+abstract interface class PriceCheckpointStore {
+  Future<void> savePriceBatch(List<GameItem> games);
+}
+
+class HiveLocalStore
+    implements LocalStore, CoordinatedStore, PriceCheckpointStore {
   HiveLocalStore(this.cache, this.favorites, this.titles, {this.database});
   final CatalogDatabase? database;
   dynamic get _snapshot =>
@@ -52,6 +64,46 @@ class HiveLocalStore implements LocalStore, CoordinatedStore {
   @override
   Future<void> recordAutomaticAttempt(DateTime at) async =>
       database?.recordAttempt(at);
+
+  @override
+  Future<int> catalogAttemptsSince(DateTime boundary) async =>
+      await database?.catalogAttemptsSince(boundary) ?? 0;
+  @override
+  Future<void> recordCatalogAttempt(DateTime at) async =>
+      database?.recordCatalogAttempt(at);
+
+  @override
+  DateTime? get catalogProcessedAt {
+    final snapshot = _snapshot;
+    return snapshot is Map
+        ? parseDate(snapshot['catalog_processed_at']) ?? catalogFetchedAt
+        : null;
+  }
+
+  @override
+  String? get collectionError {
+    final snapshot = _snapshot;
+    return snapshot is Map ? snapshot['collection_error'] as String? : null;
+  }
+
+  @override
+  Future<void> savePriceBatch(List<GameItem> games) async {
+    if (database != null) {
+      await database!.savePriceBatch(games.map((g) => g.toJson()).toList());
+    } else {
+      final updates = {for (final g in games) g.id: g};
+      await saveGames(
+        readGames().map((g) => updates[g.id] ?? g).toList(),
+        cachedAt,
+        catalogAt: catalogFetchedAt,
+        catalogCheckedAt: catalogCheckedAt,
+        catalogProcessedAt: catalogProcessedAt,
+        collectionError: collectionError,
+        catalogRefreshFailed: catalogRefreshFailed,
+        pricesPartial: true,
+      );
+    }
+  }
 
   Future<void> close() async {
     await cache.close();
@@ -186,12 +238,13 @@ class HiveLocalStore implements LocalStore, CoordinatedStore {
     if (cachedAt == null &&
         !(snapshot['metadata_only'] == true &&
             catalogCheckedAt != null &&
-            decoded.every(
-              (g) =>
-                  g.priceCheckedAt == null &&
-                  g.regularPrice == null &&
-                  g.discountPrice == null,
-            ))) {
+            (snapshot['prices_partial'] == true ||
+                decoded.every(
+                  (g) =>
+                      g.priceCheckedAt == null &&
+                      g.regularPrice == null &&
+                      g.discountPrice == null,
+                )))) {
       return false;
     }
     return raw.isNotEmpty &&
@@ -206,6 +259,9 @@ class HiveLocalStore implements LocalStore, CoordinatedStore {
     DateTime? catalogAt,
     DateTime? catalogCheckedAt,
     bool catalogRefreshFailed = false,
+    DateTime? catalogProcessedAt,
+    String? collectionError,
+    bool pricesPartial = false,
   }) => _writeSnapshot({
     'games': games.map((g) => g.toJson()).toList(),
     'updated_at': at?.toIso8601String(),
@@ -213,6 +269,9 @@ class HiveLocalStore implements LocalStore, CoordinatedStore {
         ?.toIso8601String(),
     'catalog_checked_at': (catalogCheckedAt ?? catalogAt ?? at)
         ?.toIso8601String(),
+    'catalog_processed_at': catalogProcessedAt?.toIso8601String(),
+    'collection_error': collectionError,
+    'prices_partial': pricesPartial,
     'metadata_only': at == null,
     'catalog_refresh_failed': catalogRefreshFailed,
   });

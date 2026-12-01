@@ -15,6 +15,16 @@ class CatalogProgress {
 }
 
 typedef ProgressCallback = void Function(CatalogProgress progress);
+typedef PriceBatchCallback = Future<void> Function(List<GameItem> games);
+typedef PricePriorityCallback = Set<String> Function();
+
+class PriceRefreshException implements Exception {
+  const PriceRefreshException(this.failedIds, this.cause);
+  final Set<String> failedIds;
+  final Object cause;
+  @override
+  String toString() => '일부 가격 ${failedIds.length}개 확인 실패';
+}
 
 /// Identifies a failed metadata collection without disguising price failures.
 class CatalogMetadataException extends FormatException {
@@ -38,11 +48,17 @@ abstract class GameRepository {
     List<GameItem>? metadata,
     ProgressCallback? onProgress,
     MetadataCallback? onMetadata,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   });
   Future<PopularityIndex> fetchPopularity();
   Future<List<GameItem>> refreshPrices(
     List<GameItem> games, {
     ProgressCallback? onProgress,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   });
 }
 
@@ -71,9 +87,18 @@ class NintendoGameRepository implements GameRepository {
     List<GameItem>? metadata,
     ProgressCallback? onProgress,
     MetadataCallback? onMetadata,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   }) async {
     if (metadata != null && metadata.isNotEmpty) {
-      return refreshPrices(metadata, onProgress: onProgress);
+      return refreshPrices(
+        metadata,
+        onProgress: onProgress,
+        onPrices: onPrices,
+        priceSince: priceSince,
+        priorityIds: priorityIds,
+      );
     }
     CatalogUpdate update;
     try {
@@ -85,7 +110,13 @@ class NintendoGameRepository implements GameRepository {
       Error.throwWithStackTrace(CatalogMetadataException(error), stack);
     }
     final games = onMetadata == null ? update.games : await onMetadata(update);
-    return refreshPrices(games, onProgress: onProgress);
+    return refreshPrices(
+      games,
+      onProgress: onProgress,
+      onPrices: onPrices,
+      priceSince: priceSince,
+      priorityIds: priorityIds,
+    );
   }
 
   Future<List<GameItem>> fetchMetadata({ProgressCallback? onProgress}) async {
@@ -348,54 +379,126 @@ class NintendoGameRepository implements GameRepository {
   Future<List<GameItem>> refreshPrices(
     List<GameItem> games, {
     ProgressCallback? onProgress,
+    PriceBatchCallback? onPrices,
+    DateTime? priceSince,
+    PricePriorityCallback? priorityIds,
   }) async {
-    if (games.isEmpty) return [];
-    final prices = <String, Map<String, dynamic>>{};
-    final ids = games.map((game) => game.id).where(isStoreId).toSet().toList();
+    final now = DateTime.now().toUtc();
+    final byId = {
+      for (final game in games)
+        if (isStoreId(game.id)) game.id: game,
+    };
+    final pending = byId.keys.where((id) {
+      final checked = byId[id]!.priceCheckedAt;
+      return priceSince == null ||
+          checked == null ||
+          checked.isBefore(priceSince) ||
+          checked.isAfter(now);
+    }).toSet();
+    final total = pending.length;
+    final updates = <String, GameItem>{};
+    final failures = <String>{};
+    Object? firstError;
     var completed = 0;
-    var next = 0;
-    var failed = false;
-    onProgress?.call(CatalogProgress('전체 게임 가격 확인 중', 0, ids.length));
-    Future<void> worker() async {
-      try {
-        while (next < ids.length && !failed) {
-          final start = next;
-          next += pageSize;
-          final batch = ids.sublist(start, min(start + pageSize, ids.length));
+    var limited = false;
+    var consecutiveFailures = 0;
+    Future<void> writes = Future<void>.value();
+    onProgress?.call(CatalogProgress('가격 확인 중', 0, total));
+
+    Future<Map<String, dynamic>> read(List<String> ids) async {
+      for (var attempt = 0; ; attempt++) {
+        try {
           await _waitForPriceSlot();
-          if (failed) return;
+          if (limited) throw StateError('가격 API 요청 제한으로 대기 요청을 중단했습니다.');
           final response = await dio.get<Map<String, dynamic>>(
             'https://api.ec.nintendo.com/v1/price',
             queryParameters: {
               'country': 'KR',
               'lang': 'ko',
-              'ids': batch.join(','),
+              'ids': ids.join(','),
             },
           );
-          final raw = response.data?['prices'];
-          if (raw is! List || raw.any((e) => e is! Map)) {
+          if (response.data?['prices'] is! List) {
             throw const FormatException('가격 응답 형식을 확인할 수 없습니다.');
           }
-          for (final entry in raw.cast<Map>()) {
-            prices[entry['title_id'].toString()] = Map<String, dynamic>.from(
+          return response.data!;
+        } on DioException catch (error) {
+          // Respect blocking/rate limits by stopping new requests. WorkManager
+          // backs off; already persisted batches remain reusable.
+          if ([403, 429].contains(error.response?.statusCode)) rethrow;
+          if (attempt >= 1) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+      }
+    }
+
+    Future<void> worker() async {
+      while (pending.isNotEmpty && !limited) {
+        final preferred = priorityIds?.call() ?? const <String>{};
+        final ids = [
+          ...pending.where(preferred.contains),
+          ...pending.where((id) => !preferred.contains(id)),
+        ].take(pageSize).toList();
+        pending.removeAll(ids);
+        Map<String, dynamic> data;
+        try {
+          data = await read(ids);
+        } on Object catch (error) {
+          firstError ??= error;
+          failures.addAll(ids);
+          consecutiveFailures++;
+          if (consecutiveFailures >= 4) limited = true;
+          if (error is DioException &&
+              [403, 429].contains(error.response?.statusCode)) {
+            limited = true;
+          }
+          continue;
+        }
+        final received = <String, Map<String, dynamic>>{};
+        for (final entry in data['prices'] as List) {
+          if (entry is Map && ids.contains(entry['title_id']?.toString())) {
+            received[entry['title_id'].toString()] = Map<String, dynamic>.from(
               entry,
             );
           }
-          completed += batch.length;
-          onProgress?.call(
-            CatalogProgress('전체 게임 가격 확인 중', completed, ids.length),
-          );
         }
-      } on Object {
-        failed = true;
-        rethrow;
+        if (received.isEmpty) {
+          consecutiveFailures++;
+          if (consecutiveFailures >= 4) limited = true;
+        } else {
+          consecutiveFailures = 0;
+        }
+        final checked = DateTime.now().toUtc();
+        final batch = <GameItem>[];
+        for (final id in ids) {
+          if (!received.containsKey(id)) {
+            failures.add(id);
+            firstError ??= const FormatException('일부 게임의 가격 응답이 없습니다.');
+            continue;
+          }
+          final updated = byId[id]!.withPrice(received[id], checked);
+          updates[id] = updated;
+          batch.add(updated);
+        }
+        // Serialize checkpoints so concurrent responses never overwrite one
+        // another. UI and storage observe each successful batch before finish.
+        if (onPrices != null && batch.isNotEmpty) {
+          writes = writes.then((_) => onPrices(batch));
+          await writes;
+        }
+        completed += batch.length;
+        onProgress?.call(CatalogProgress('가격 확인 중', completed, total));
       }
     }
 
     await Future.wait(
-      List.generate(min(4, (ids.length / pageSize).ceil()), (_) => worker()),
+      List.generate(min(4, (total / pageSize).ceil()), (_) => worker()),
     );
-    final now = DateTime.now().toUtc();
-    return games.map((game) => game.withPrice(prices[game.id], now)).toList();
+    await writes;
+    failures.addAll(pending);
+    if (failures.isNotEmpty) {
+      throw PriceRefreshException(failures, firstError ?? StateError('조회 중단'));
+    }
+    return games.map((game) => updates[game.id] ?? game).toList();
   }
 }

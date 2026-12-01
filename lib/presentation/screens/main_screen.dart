@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/game_item.dart';
 import '../controllers/game_list_controller.dart';
 import '../widgets/game_card.dart';
+import '../widgets/collection_status_button.dart';
 import '../widgets/game_filters.dart';
 import '../widgets/page_navigation.dart';
 
@@ -25,18 +26,10 @@ class _MainScreenState extends ConsumerState<MainScreen>
   final _search = TextEditingController();
   Timer? _clock;
   bool _appResumed = true;
-  Timer? _noticeTimer;
-  bool _showStatusNotices = true;
+  String? _priorityView;
   static const _pageSize = 20;
   int _page = 0;
   final _scroll = ScrollController();
-
-  void _scheduleStatusNoticeDismissal() {
-    _noticeTimer?.cancel();
-    _noticeTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted) setState(() => _showStatusNotices = false);
-    });
-  }
 
   void _resetPage() {
     _page = 0;
@@ -80,11 +73,19 @@ class _MainScreenState extends ConsumerState<MainScreen>
     );
   }
 
-  Future<void> _refresh({bool force = true, bool fullCatalog = false}) async {
+  Future<void> _refresh({
+    bool force = true,
+    bool fullCatalog = false,
+    bool resumePrices = false,
+  }) async {
     setState(_resetPage);
     await ref
         .read(gameListProvider.notifier)
-        .refresh(force: force, fullCatalog: fullCatalog);
+        .refresh(
+          force: force,
+          fullCatalog: fullCatalog,
+          resumePrices: resumePrices,
+        );
     if (mounted) setState(_resetPage);
   }
 
@@ -101,7 +102,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
     final initial = ref.read(gameListProvider);
     if (initial.complete && initial.updatedAt == null) _browse = GameBrowse.all;
     WidgetsBinding.instance.addObserver(this);
-    _scheduleStatusNoticeDismissal();
     _clock = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted && _appResumed) {
         setState(() {});
@@ -127,7 +127,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
   @override
   void dispose() {
     _clock?.cancel();
-    _noticeTimer?.cancel();
     _search.dispose();
     _scroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -137,10 +136,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
   @override
   Widget build(BuildContext context) {
     ref.listen<GameListState>(gameListProvider, (previous, next) {
-      if (previous?.loading == true && !next.loading) {
-        setState(() => _showStatusNotices = true);
-        _scheduleStatusNoticeDismissal();
-      }
       if (previous?.blocking != true && next.blocking) {
         FocusManager.instance.primaryFocus?.unfocus();
       }
@@ -160,6 +155,15 @@ class _MainScreenState extends ConsumerState<MainScreen>
         : _page.clamp(0, (allGames.length - 1) ~/ _pageSize);
     _page = page;
     final games = allGames.skip(page * _pageSize).take(_pageSize).toList();
+    controller.setPriorityIds(games.map((g) => g.id));
+    final priorityView =
+        '$_tab|$page|$_sort|$_genre|$_query|$_discountBand|$_platform|$_browse';
+    if (_priorityView != priorityView) {
+      _priorityView = priorityView;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(controller.refreshPriority());
+      });
+    }
     final pageCount = allGames.isEmpty
         ? 1
         : (allGames.length / _pageSize).ceil();
@@ -195,6 +199,11 @@ class _MainScreenState extends ConsumerState<MainScreen>
                     ],
                   ),
                   actions: [
+                    CollectionStatusButton(
+                      onRetry: () => unawaited(_refresh(resumePrices: true)),
+                      onCatalogRetry: () =>
+                          unawaited(_refresh(fullCatalog: true)),
+                    ),
                     PopupMenuButton<bool>(
                       tooltip: '새로고침',
                       enabled: !state.loading,
@@ -211,7 +220,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
                       onPressed: () => showAboutDialog(
                         context: context,
                         applicationName: 'Switch 할인 트래커 KR',
-                        applicationVersion: '1.5.1',
+                        applicationVersion: '1.6.0',
                         applicationIcon: const Icon(
                           Icons.sports_esports_rounded,
                           color: Color(0xffe60012),
@@ -509,61 +518,12 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                         ),
                                 ),
                               ),
-                            if (state.loading && state.complete)
-                              SliverToBoxAdapter(
-                                child: Column(
-                                  children: [
-                                    const LinearProgressIndicator(minHeight: 2),
-                                    _notice(
-                                      '저장된 목록을 표시하며 갱신 중 · ${state.progress?.label ?? '최신 정보 확인 중'}'
-                                      '${(state.progress?.total ?? 0) > 0 ? ' · ${state.progress!.completed}/${state.progress!.total}' : ''}',
-                                      icon: Icons.sync_rounded,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            if (_showStatusNotices && state.games.isNotEmpty)
-                              SliverToBoxAdapter(
-                                child: _notice(
-                                  '${state.complete
-                                      ? state.updatedAt == null
-                                            ? '기본 게임 목록 · 가격 갱신 필요'
-                                            : '마지막 전체 가격 조회'
-                                      : '이전 버전의 일부 조회 결과 · 전체 목록 갱신 필요'}${state.updatedAt == null ? '' : ' · ${koreanDate(state.updatedAt!)}'}',
-                                  icon: Icons.history_rounded,
-                                ),
-                              ),
-                            if (_showStatusNotices &&
-                                state.catalogCheckedAt != null)
-                              SliverToBoxAdapter(
-                                child: _notice(
-                                  '목록 확인 시도 · ${koreanDate(state.catalogCheckedAt!)}${state.catalogRefreshFailed ? ' · 일부 미확인' : ''}',
-                                  icon: Icons.update_rounded,
-                                ),
-                              ),
-                            if (_showStatusNotices &&
-                                state.catalogRefreshFailed)
-                              SliverToBoxAdapter(
-                                child: _notice(
-                                  '일부 게임 목록 미확인 · 확인된 신규·변경 정보는 반영하고 기존 게임은 유지합니다.',
-                                  action: () =>
-                                      unawaited(_refresh(fullCatalog: true)),
-                                  icon: Icons.info_outline_rounded,
-                                ),
-                              ),
-                            if (state.error != null)
+                            if (state.error != null && state.games.isEmpty)
                               SliverToBoxAdapter(
                                 child: _notice(
                                   state.error!,
                                   action: () => unawaited(_refresh()),
                                   icon: Icons.wifi_off_rounded,
-                                ),
-                              ),
-                            if (state.storageError != null)
-                              SliverToBoxAdapter(
-                                child: _notice(
-                                  state.storageError!,
-                                  icon: Icons.storage_rounded,
                                 ),
                               ),
                             if (games.isEmpty)

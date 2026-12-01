@@ -25,16 +25,20 @@ void dailyCollectionDispatcher() {
       );
       final controller = container.read(gameListProvider.notifier);
       await controller
-          .refresh(force: false)
+          .refresh(force: false, prioritizeVisible: false)
           .timeout(const Duration(minutes: 8));
       final state = container.read(gameListProvider);
       // Retry incomplete metadata, price failures, or a busy foreground engine.
+      final quotaReached =
+          await store.catalogAttemptsSince(
+            DailyCollectionPolicy.boundary(DateTime.now().toUtc()),
+          ) >=
+          2;
       return state.complete &&
-          state.error == null &&
           state.storageError == null &&
           !DailyCollectionPolicy.isDue(
             DateTime.now().toUtc(),
-            store.catalogFetchedAt,
+            quotaReached ? DateTime.now().toUtc() : store.catalogProcessedAt,
             store.cachedAt,
           );
     } on Object {

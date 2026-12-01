@@ -83,7 +83,7 @@ void main() {
   );
 
   test(
-    'price failure after metadata recovery leaves saved games and both timestamps unchanged',
+    'price failure preserves saved games and timestamps while persisting metadata failure',
     () async {
       final store = MemoryStore();
       final at = DateTime.now().toUtc().subtract(const Duration(days: 4));
@@ -102,7 +102,8 @@ void main() {
       expect(store.games.single.discountPrice, 25000);
       expect(store.cachedAt, at);
       expect(store.catalogFetchedAt, at);
-      expect(store.catalogRefreshFailed, isFalse);
+      expect(store.catalogRefreshFailed, isTrue);
+      expect(store.collectionError, isNotNull);
       controller.dispose();
     },
   );
