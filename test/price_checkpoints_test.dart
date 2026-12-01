@@ -38,6 +38,32 @@ void main() {
   sqfliteFfiInit();
 
   test(
+    'fresh catalog metadata wins over an older favorite during priority refresh',
+    () async {
+      final store = MemoryStore();
+      final now = DateTime.now().toUtc();
+      await store.saveGames([
+        exampleGame(name: '최신 공식 제목', genres: ['퍼즐']),
+      ], now);
+      await store.saveFavorite(
+        exampleGame(
+          name: '이전 관심 제목',
+          genres: ['액션'],
+          priceCheckedAt: now.subtract(const Duration(hours: 2)),
+        ),
+      );
+      final repo = FakeRepository();
+      final controller = GameListController(repo, store);
+      controller.setPriorityIds([store.games.first.id]);
+      await controller.refreshPriority();
+      expect(repo.priceRefreshCalls, 0);
+      expect(controller.state.games.single.name, '최신 공식 제목');
+      expect(controller.state.games.single.genres, ['퍼즐']);
+      controller.dispose();
+    },
+  );
+
+  test(
     'network-wide failure stops queued requests instead of retrying the whole catalog',
     () async {
       final dio = Dio();

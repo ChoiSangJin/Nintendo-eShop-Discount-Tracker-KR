@@ -218,7 +218,22 @@ class GameListController extends StateNotifier<GameListState> {
     if (!mounted) throw StateError('가격 갱신이 취소되었습니다.');
     final updates = {for (final game in games) game.id: game};
     state = state.copyWith(
-      games: state.games.map((g) => updates[g.id] ?? g).toList(),
+      games: state.games.map((g) {
+        final price = updates[g.id];
+        if (price == null) return g;
+        final data = price.toJson();
+        return GameItem.fromJson({
+          ...g.toJson(),
+          for (final key in [
+            'regularPrice',
+            'discountPrice',
+            'discountStart',
+            'discountEnd',
+            'priceCheckedAt',
+          ])
+            key: data[key],
+        });
+      }).toList(),
     );
     try {
       if (store is PriceCheckpointStore) {
@@ -239,7 +254,7 @@ class GameListController extends StateNotifier<GameListState> {
     final now = _clock().toUtc();
     final ids = _pricePriorityIds();
     if (ids.isEmpty) return;
-    final all = {for (final g in state.games) g.id: g, ...state.favorites};
+    final all = {...state.favorites, for (final g in state.games) g.id: g};
     final games = ids
         .map((id) => all[id])
         .whereType<GameItem>()
