@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/datasources/korean_title_resolver.dart';
 import '../../data/datasources/local_store.dart';
 import '../../data/services/daily_collection_policy.dart';
+import '../../data/services/collection_failure.dart';
 import '../../data/repositories/game_repository.dart';
 import '../../domain/models/game_item.dart';
 import '../../domain/models/popularity_index.dart';
@@ -65,9 +66,10 @@ bool matchesBrowse(
   GameItem game,
   GameBrowse browse,
   String query,
-  DateTime now,
-) {
-  if (!matchesPricePolicy(game, now)) return false;
+  DateTime now, {
+  bool applyPricePolicy = true,
+}) {
+  if (applyPricePolicy && !matchesPricePolicy(game, now)) return false;
   if (browse == GameBrowse.upcoming) return game.upcomingAt(now);
   if (browse == GameBrowse.all || query.trim().isNotEmpty) return true;
   final price = game.priceAt(now);
@@ -283,11 +285,9 @@ class GameListController extends StateNotifier<GameListState> {
       );
       // Repository doubles or alternate providers may return a single result.
       await _applyPriceBatch(priced);
-    } on Object {
+    } on Object catch (error) {
       if (mounted) {
-        state = state.copyWith(
-          error: '화면·관심 게임의 일부 가격을 갱신하지 못했습니다. 확인된 가격은 저장했습니다.',
-        );
+        state = state.copyWith(error: collectionFailureMessage(error));
         await _saveCache();
       }
     } finally {
@@ -578,11 +578,9 @@ class GameListController extends StateNotifier<GameListState> {
               priorityIds: _pricePriorityIds,
             ),
           );
-        } on Object {
+        } on Object catch (error) {
           if (mounted) {
-            state = state.copyWith(
-              error: '관심 게임 일부의 가격을 갱신하지 못했습니다. 마지막 조회 가격을 표시합니다.',
-            );
+            state = state.copyWith(error: collectionFailureMessage(error));
           }
         }
       }
@@ -590,17 +588,10 @@ class GameListController extends StateNotifier<GameListState> {
       if (mounted) {
         state = state.copyWith(
           cached: true,
-          error: error is PriceRefreshException
-              ? '일부 가격 ${error.failedIds.length}개를 확인하지 못했습니다. 확인된 가격은 저장했으며 다음 수집에서 미확인 항목만 다시 확인합니다.'
-              : error is FormatException
+          error:
+              error is CatalogMetadataException && error.cause is! DioException
               ? error.message
-              : error is DioException &&
-                    (error.response?.statusCode == 403 ||
-                        error.response?.statusCode == 429)
-              ? 'eShop이 요청을 제한했습니다. 저장된 목록을 표시합니다. 잠시 후 가격을 다시 갱신해 주세요.'
-              : pricePhase
-              ? '가격 정보를 갱신하지 못했습니다. 확인된 게임 목록과 마지막 조회 가격을 표시합니다.'
-              : '게임 목록을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.',
+              : collectionFailureMessage(error, prices: pricePhase),
         );
       }
       if (mounted) await _saveCache();
@@ -705,6 +696,7 @@ List<GameItem> filterAndSortGames(
   required DateTime now,
   int? discountBand,
   GamePlatform? platform,
+  bool applyPricePolicy = true,
 }) {
   assert(
     discountBand == null ||
@@ -720,7 +712,7 @@ List<GameItem> filterAndSortGames(
   };
   final needle = normalizeSearch(query);
   final filtered = source.where((game) {
-    if (!matchesPricePolicy(game, now)) return false;
+    if (applyPricePolicy && !matchesPricePolicy(game, now)) return false;
     if (sort == GameSort.popular &&
         (!game.hasKoreanPopularity || !game.saleActiveAt(now))) {
       return false;
