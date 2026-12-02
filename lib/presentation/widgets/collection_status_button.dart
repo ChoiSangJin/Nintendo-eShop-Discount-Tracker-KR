@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/services/daily_collection_policy.dart';
+import '../../domain/models/game_item.dart';
 import '../controllers/game_list_controller.dart';
 import 'game_card.dart';
 
@@ -44,6 +45,27 @@ class CollectionStatusButton extends ConsumerWidget {
               final state = ref.watch(gameListProvider);
               final store = ref.read(localStoreProvider);
               final progress = state.progress;
+              final now = DateTime.now().toUtc();
+              final boundary = DailyCollectionPolicy.boundary(now);
+              final products = state.games
+                  .where((g) => isStoreId(g.id))
+                  .toList();
+              final checked = products
+                  .where(
+                    (g) =>
+                        g.priceCheckedAt != null &&
+                        !g.priceCheckedAt!.isBefore(boundary) &&
+                        !g.priceCheckedAt!.isAfter(now),
+                  )
+                  .length;
+              final latest = products
+                  .map((g) => g.priceCheckedAt)
+                  .whereType<DateTime>()
+                  .where((at) => !at.isAfter(now))
+                  .fold<DateTime?>(
+                    null,
+                    (a, b) => a == null || b.isAfter(a) ? b : a,
+                  );
               final error =
                   state.storageError ?? state.error ?? store.collectionError;
               return AlertDialog(
@@ -61,6 +83,14 @@ class CollectionStatusButton extends ConsumerWidget {
                             : '저장된 목록을 사용할 수 있습니다.',
                       ),
                       const SizedBox(height: 16),
+                      Text(
+                        '이번 수집 기준 · 확인 $checked개 / 미확인 ${products.length - checked}개',
+                      ),
+                      if (latest != null) ...[
+                        const SizedBox(height: 8),
+                        Text('최근 개별 가격 확인 · ${koreanDate(latest)}'),
+                      ],
+                      const SizedBox(height: 12),
                       Text(
                         state.updatedAt == null
                             ? '전체 가격 조회 미완료 · 확인된 가격부터 표시합니다.'

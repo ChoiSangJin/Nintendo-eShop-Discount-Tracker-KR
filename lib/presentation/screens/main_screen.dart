@@ -49,7 +49,11 @@ class _MainScreenState extends ConsumerState<MainScreen>
     if (_tab == 0) ref.read(gameListProvider.notifier).setQuery(value);
   }
 
-  List<GameItem> _filtered(GameListState state, {DateTime? at}) {
+  List<GameItem> _filtered(
+    GameListState state, {
+    DateTime? at,
+    bool applyPricePolicy = true,
+  }) {
     final wishlist = _tab == 1;
     final now = at ?? DateTime.now().toUtc();
     final rankSource = state.popularitySource;
@@ -58,7 +62,13 @@ class _MainScreenState extends ConsumerState<MainScreen>
         : state.games.where(
             (g) => _sort == GameSort.popular
                 ? g.saleActiveAt(now)
-                : matchesBrowse(g, _browse, state.query, now),
+                : matchesBrowse(
+                    g,
+                    _browse,
+                    state.query,
+                    now,
+                    applyPricePolicy: applyPricePolicy,
+                  ),
           );
     return filterAndSortGames(
       source.where(
@@ -70,6 +80,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
       now: now,
       discountBand: _discountBand,
       platform: _platform,
+      applyPricePolicy: applyPricePolicy,
     );
   }
 
@@ -150,6 +161,9 @@ class _MainScreenState extends ConsumerState<MainScreen>
     final now = DateTime.now().toUtc();
     final wishlist = _tab == 1;
     final allGames = _filtered(state, at: now);
+    final hiddenByPrice =
+        _filtered(state, at: now, applyPricePolicy: false).length -
+        allGames.length;
     final page = allGames.isEmpty
         ? 0
         : _page.clamp(0, (allGames.length - 1) ~/ _pageSize);
@@ -504,6 +518,23 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                 onPageChanged: _goToPage,
                               ),
                             ),
+                            if (hiddenByPrice > 0)
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    0,
+                                    24,
+                                    12,
+                                  ),
+                                  child: Text(
+                                    '판매가 1,000원 이상~5,000원 미만 상품 $hiddenByPrice개 숨김${wishlist ? ' · 관심 게임에는 계속 저장됩니다.' : ''}',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                ),
+                              ),
                             if (_sort == GameSort.popular)
                               SliverToBoxAdapter(
                                 child: _notice(
@@ -543,7 +574,9 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                       ),
                                       const SizedBox(height: 16),
                                       Text(
-                                        state.loading
+                                        hiddenByPrice > 0
+                                            ? '가격 제외 조건으로 게임이 숨겨졌어요'
+                                            : state.loading
                                             ? _query.trim().isEmpty
                                                   ? '게임 정보를 가져오는 중이에요'
                                                   : '전체 게임을 검색하는 중이에요'

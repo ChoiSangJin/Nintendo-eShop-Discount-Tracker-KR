@@ -18,6 +18,10 @@ typedef ProgressCallback = void Function(CatalogProgress progress);
 typedef PriceBatchCallback = Future<void> Function(List<GameItem> games);
 typedef PricePriorityCallback = Set<String> Function();
 
+class MissingPriceException implements Exception {
+  const MissingPriceException();
+}
+
 class PriceRefreshException implements Exception {
   const PriceRefreshException(this.failedIds, this.cause);
   final Set<String> failedIds;
@@ -473,7 +477,7 @@ class NintendoGameRepository implements GameRepository {
         for (final id in ids) {
           if (!received.containsKey(id)) {
             failures.add(id);
-            firstError ??= const FormatException('일부 게임의 가격 응답이 없습니다.');
+            firstError ??= const MissingPriceException();
             continue;
           }
           final updated = byId[id]!.withPrice(received[id], checked);
