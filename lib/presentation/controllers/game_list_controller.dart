@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/datasources/korean_title_resolver.dart';
 import '../../data/datasources/local_store.dart';
+import '../../data/datasources/edition_catalog.dart';
 import '../../data/services/daily_collection_policy.dart';
 import '../../data/services/collection_failure.dart';
 import '../../data/repositories/game_repository.dart';
@@ -23,9 +25,13 @@ final gameRepositoryProvider = Provider<GameRepository>((ref) {
     ),
   );
   ref.onDispose(() => dio.close(force: true));
+  final store = ref.watch(localStoreProvider);
   return NintendoGameRepository(
     dio,
-    KoreanTitleResolver(dio, ref.watch(localStoreProvider)),
+    KoreanTitleResolver(dio, store),
+    editions: store is EditionCacheStore
+        ? EditionCatalog(dio, store as EditionCacheStore)
+        : null,
   );
 });
 final gameListProvider =
@@ -94,6 +100,8 @@ class GameListState {
     this.popularityError,
     this.progress,
     this.savingFavorite = false,
+    this.editionPending,
+    this.editionError,
   });
   final List<GameItem> games;
   final Map<String, GameItem> favorites;
@@ -103,6 +111,8 @@ class GameListState {
   final DateTime? updatedAt;
   final DateTime? catalogCheckedAt;
   final String? error, storageError, popularityError;
+  final int? editionPending;
+  final String? editionError;
   final String query;
   final CatalogProgress? progress;
   String? get popularitySource {
@@ -140,6 +150,9 @@ class GameListState {
     bool clearPopularityError = false,
     CatalogProgress? progress,
     bool? savingFavorite,
+    int? editionPending,
+    String? editionError,
+    bool clearEditionError = false,
   }) => GameListState(
     games: games ?? this.games,
     favorites: favorites ?? this.favorites,
@@ -159,6 +172,8 @@ class GameListState {
         : popularityError ?? this.popularityError,
     progress: progress ?? this.progress,
     savingFavorite: savingFavorite ?? this.savingFavorite,
+    editionPending: editionPending ?? this.editionPending,
+    editionError: clearEditionError ? null : editionError ?? this.editionError,
   );
 }
 
@@ -201,6 +216,18 @@ class GameListController extends StateNotifier<GameListState> {
   final Set<String> _favoriteWrites = {};
   PopularityIndex? _popularity;
   bool _refreshing = false;
+  bool _priorityQueued = false;
+  void _runQueuedPriority() {
+    if (mounted &&
+        _priorityQueued &&
+        !_refreshing &&
+        !state.loadingPopularity &&
+        !state.savingFavorite) {
+      _priorityQueued = false;
+      unawaited(refreshPriority());
+    }
+  }
+
   DateTime? _catalogAt;
   DateTime? _catalogProcessedAt;
   final Set<String> _visibleIds = {};
@@ -296,7 +323,10 @@ class GameListController extends StateNotifier<GameListState> {
   }
 
   Future<void> refreshPriority() async {
-    if (_refreshing || state.loadingPopularity || state.savingFavorite) return;
+    if (_refreshing || state.loadingPopularity || state.savingFavorite) {
+      _priorityQueued = true;
+      return;
+    }
     _refreshing = true;
     final coordinated = store is CoordinatedStore
         ? store as CoordinatedStore
@@ -309,6 +339,7 @@ class GameListController extends StateNotifier<GameListState> {
         _reloadSnapshot();
       }
       await _refreshPriorityUnlocked();
+      await _refreshEditionsUnlocked(priorityOnly: true, maxBases: 20);
     } on Object {
       if (mounted) {
         state = state.copyWith(error: '화면 가격을 확인하지 못했습니다. 저장된 가격을 표시합니다.');
@@ -318,11 +349,104 @@ class GameListController extends StateNotifier<GameListState> {
         if (acquired) await coordinated?.endCollection();
       } finally {
         _refreshing = false;
+        _runQueuedPriority();
       }
     }
   }
 
   void setQuery(String value) => state = state.copyWith(query: value.trim());
+
+  Future<void> _refreshEditionsUnlocked({
+    bool priorityOnly = false,
+    int maxBases = 100,
+    bool refreshEditionPrices = true,
+  }) async {
+    final source = repository;
+    if (source is! EditionGameRepository || state.games.isEmpty) return;
+    try {
+      final all = {...state.favorites, for (final g in state.games) g.id: g};
+      final visible = _pricePriorityIds();
+      final related = {
+        ...visible,
+        for (final g in all.values)
+          if (visible.contains(g.id))
+            for (final c in g.components)
+              if (c.kind == GameProductKind.application) c.id,
+      };
+      final result = await (source as EditionGameRepository).collectEditions(
+        all.values.toList(),
+        priorityIds: related,
+        priorityOnly: priorityOnly,
+        maxBases: maxBases,
+        onProgress: (done, total) {
+          if (mounted && !priorityOnly) {
+            state = state.copyWith(
+              progress: CatalogProgress('본편 포함 에디션 확인 중', done, total),
+            );
+          }
+        },
+      );
+      if (!mounted) return;
+      final previous = {for (final g in state.games) g.id: g};
+      final merged = {...previous};
+      for (final edition in result.games) {
+        final old = previous[edition.id];
+        merged[edition.id] = old == null
+            ? edition
+            : GameItem.fromJson({
+                ...edition.toJson(),
+                for (final key in [
+                  'regularPrice',
+                  'discountPrice',
+                  'discountStart',
+                  'discountEnd',
+                  'priceCheckedAt',
+                ])
+                  key: old.toJson()[key],
+              });
+      }
+      state = state.copyWith(
+        games: _ranked(merged.values.toList()),
+        editionPending: result.pending,
+        editionError: result.error == null
+            ? null
+            : '에디션 목록 · ${collectionFailureMessage(result.error!, prices: false)}',
+        clearEditionError: result.error == null,
+      );
+      // Catalog metadata is durable before the new edition's price is queried.
+      // No price or popularity rank is ever copied from its base game.
+      if (result.games.isNotEmpty) await _saveCache();
+      final priorities = _pricePriorityIds();
+      final targets = result.games
+          .where(
+            (g) =>
+                !priorityOnly ||
+                priorities.contains(g.id) ||
+                g.components.any((c) => priorities.contains(c.id)),
+          )
+          .map((g) => merged[g.id]!)
+          .toList();
+      if (refreshEditionPrices && targets.isNotEmpty) {
+        final priced = await repository.refreshPrices(
+          targets,
+          priceSince: DailyCollectionPolicy.boundary(_clock().toUtc()),
+          onPrices: _applyPriceBatch,
+          priorityIds: _pricePriorityIds,
+        );
+        await _applyPriceBatch(priced);
+      }
+      await _saveCache();
+    } on Object catch (error) {
+      if (mounted) {
+        state = state.copyWith(
+          editionError:
+              '에디션 수집 · ${collectionFailureMessage(error, prices: false)}',
+        );
+        await _saveCache();
+      }
+    }
+  }
+
   List<GameItem> _ranked(List<GameItem> games) => _popularity == null
       ? games
       : games
@@ -370,6 +494,7 @@ class GameListController extends StateNotifier<GameListState> {
       } finally {
         _refreshing = false;
         if (mounted) state = state.copyWith(loadingPopularity: false);
+        _runQueuedPriority();
       }
     }
   }
@@ -412,6 +537,9 @@ class GameListController extends StateNotifier<GameListState> {
       if (!force && !fullCatalog) {
         if (!due) {
           await _syncFavorites(state.games);
+          await _refreshEditionsUnlocked(
+            maxBases: prioritizeVisible ? 100 : 6000,
+          );
           return;
         }
         final attemptedAt = await coordinated?.lastAutomaticAttempt;
@@ -468,6 +596,12 @@ class GameListController extends StateNotifier<GameListState> {
 
       List<GameItem> games;
       try {
+        if (reuseMetadata && repository is EditionGameRepository) {
+          await _refreshEditionsUnlocked(
+            maxBases: prioritizeVisible ? 100 : 6000,
+            refreshEditionPrices: false,
+          );
+        }
         games = await repository.fetchCatalog(
           metadata: reuseMetadata ? state.games : null,
           onProgress: progress,
@@ -513,6 +647,10 @@ class GameListController extends StateNotifier<GameListState> {
               cached: true,
             );
             await _saveCache();
+            await _refreshEditionsUnlocked(
+              maxBases: prioritizeVisible ? 100 : 6000,
+              refreshEditionPrices: false,
+            );
             pricePhase = true;
             return state.games;
           },
@@ -532,6 +670,10 @@ class GameListController extends StateNotifier<GameListState> {
           catalogCheckedAt: now,
         );
         pricePhase = true;
+        await _refreshEditionsUnlocked(
+          maxBases: prioritizeVisible ? 100 : 6000,
+          refreshEditionPrices: false,
+        );
         games = await repository.refreshPrices(
           state.games,
           onProgress: progress,
@@ -601,6 +743,7 @@ class GameListController extends StateNotifier<GameListState> {
       } finally {
         _refreshing = false;
         if (mounted) state = state.copyWith(loading: false);
+        _runQueuedPriority();
       }
     }
   }
@@ -684,6 +827,7 @@ class GameListController extends StateNotifier<GameListState> {
     } finally {
       _favoriteWrites.remove(game.id);
       if (mounted) state = state.copyWith(savingFavorite: false);
+      _runQueuedPriority();
     }
   }
 }

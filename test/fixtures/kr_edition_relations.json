@@ -1,0 +1,147 @@
+{
+  "data": {
+    "item": {
+      "p0": {
+        "nsUid": 70010000100152,
+        "formalName": "페르소나3 리로드(Persona 3 Reload)",
+        "includedBundleItems": [
+          {
+            "nsUid": 70070000028960,
+            "formalName": "페르소나3 리로드 디지털 프리미엄 에디션(Persona 3 Reload Digital Premium Edition)",
+            "heroBannerUrl": "https://img-eshop.cdn.nintendo.net/i/30efd072c281732bc2110ecb5dc0cde6921f438bfbd364d35376e6e2a7cb54e2.jpg",
+            "releaseDateOnEshop": "2025-10-23",
+            "itemsV2": [
+              {
+                "item": {
+                  "__typename": "ApplicationItem",
+                  "nsUid": 70010000100152,
+                  "formalName": "페르소나3 리로드(Persona 3 Reload)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000059005,
+                  "formalName": "PERSONA3 RELOAD Digital ART BOOK"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000059006,
+                  "formalName": "PERSONA3 RELOAD Digital Original Sound Track"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058843,
+                  "formalName": "페르소나3 리로드 페르소나4 더 골든 야소가미 고등학교 의상 세트(Persona 3 Reload: Persona 4 The Golden Yasogami High Costume Set)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058844,
+                  "formalName": "페르소나3 리로드 페르소나5 더 로열 슈진 고등학교 의상 세트(Persona 3 Reload: Persona 5 The Royal Shujin Academy Costume Set)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058845,
+                  "formalName": "페르소나3 리로드 페르소나5 더 로열 괴도단 의상 세트(Persona 3 Reload: Persona 5 The Royal Phantom Thieves Costume Set)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058846,
+                  "formalName": "페르소나3 리로드 페르소나5 더 로열 페르소나 세트 1(Persona 3 Reload: Persona 5 The Royal Persona Set 1)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058847,
+                  "formalName": "페르소나3 리로드 페르소나5 더 로열 페르소나 세트 2(Persona 3 Reload: Persona 5 The Royal Persona Set 2)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058848,
+                  "formalName": "페르소나3 리로드 페르소나4 더 골든 페르소나 세트(Persona 3 Reload: Persona 4 The Golden Persona Set)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000058850,
+                  "formalName": "페르소나3 리로드 페르소나5 더 로열 BGM 세트(Persona 3 Reload: Persona 5 The Royal BGM Set)"
+                }
+              }
+            ]
+          },
+          {
+            "nsUid": 70070000028959,
+            "formalName": "페르소나3 리로드 디지털 디럭스 에디션(Persona 3 Reload Digital Deluxe Edition)",
+            "heroBannerUrl": "https://img-eshop.cdn.nintendo.net/i/656c5fa11f8a61c310bdd158504bd019ac3ea15a7118f884901870724999694a.jpg",
+            "releaseDateOnEshop": "2025-10-23",
+            "itemsV2": [
+              {
+                "item": {
+                  "__typename": "ApplicationItem",
+                  "nsUid": 70010000100152,
+                  "formalName": "페르소나3 리로드(Persona 3 Reload)"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000059005,
+                  "formalName": "PERSONA3 RELOAD Digital ART BOOK"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "DlcItem",
+                  "nsUid": 70050000059006,
+                  "formalName": "PERSONA3 RELOAD Digital Original Sound Track"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "p1": {
+        "nsUid": 70010000104189,
+        "formalName": "슈퍼 마리오 갤럭시",
+        "includedBundleItems": [
+          {
+            "nsUid": 70070000030781,
+            "formalName": "슈퍼 마리오 갤럭시 + 슈퍼 마리오 갤럭시 2",
+            "heroBannerUrl": "https://img-eshop.cdn.nintendo.net/i/fa30f221e24ff611c8f222d1e4ad92089494f297f2341ca1e97c5e5d5c984b82.jpg",
+            "releaseDateOnEshop": "2025-10-02",
+            "itemsV2": [
+              {
+                "item": {
+                  "__typename": "ApplicationItem",
+                  "nsUid": 70010000104189,
+                  "formalName": "슈퍼 마리오 갤럭시"
+                }
+              },
+              {
+                "item": {
+                  "__typename": "ApplicationItem",
+                  "nsUid": 70010000104194,
+                  "formalName": "슈퍼 마리오 갤럭시 2"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

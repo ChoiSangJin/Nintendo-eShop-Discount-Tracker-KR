@@ -118,6 +118,14 @@ class GameCard extends StatelessWidget {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         GamePlatformBadge(game: game),
+                        if (game.productKind != GameProductKind.application)
+                          Text(
+                            game.productLabel,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         if (showPopularityRank && game.hasKoreanPopularity)
                           Text(
                             '한국 ${game.platformLabel} 다운로드 ${game.popularityRank}위',
@@ -292,6 +300,30 @@ Future<void> showGameDetails(
             ),
           const SizedBox(height: 16),
           GamePlatformBadge(game: game),
+          if (game.productKind != GameProductKind.application) ...[
+            const SizedBox(height: 8),
+            Text(
+              game.productLabel,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ],
+          if (game.components.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('포함 상품', style: TextStyle(fontWeight: FontWeight.w700)),
+            for (final component in game.components)
+              Text(
+                '${component.kind == GameProductKind.application
+                    ? '본편'
+                    : component.kind == GameProductKind.dlc
+                    ? '추가 콘텐츠'
+                    : '상품'} · ${component.name}',
+              ),
+            const SizedBox(height: 8),
+            const Text(
+              '기종 표시는 포함 본편 기준입니다. 구성품의 호환성과 지원 언어는 공식 상품에서 확인해 주세요.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
           const SizedBox(height: 8),
           if (game.genres.isNotEmpty) Text('장르  ${game.genres.join(' · ')}'),
           if (game.publisher != null && game.publisher!.isNotEmpty)
