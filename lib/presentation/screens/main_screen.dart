@@ -56,24 +56,19 @@ class _MainScreenState extends ConsumerState<MainScreen>
   }) {
     final wishlist = _tab == 1;
     final now = at ?? DateTime.now().toUtc();
-    final rankSource = state.popularitySource;
     final source = wishlist
         ? state.favorites.values
         : state.games.where(
-            (g) => _sort == GameSort.popular
-                ? g.saleActiveAt(now)
-                : matchesBrowse(
-                    g,
-                    _browse,
-                    state.query,
-                    now,
-                    applyPricePolicy: applyPricePolicy,
-                  ),
+            (g) => matchesBrowse(
+              g,
+              _browse,
+              state.query,
+              now,
+              applyPricePolicy: applyPricePolicy,
+            ),
           );
     return filterAndSortGames(
-      source.where(
-        (g) => _sort != GameSort.popular || g.popularitySource == rankSource,
-      ),
+      source,
       genre: _genre,
       query: _query,
       sort: _sort,
@@ -149,11 +144,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
     ref.listen<GameListState>(gameListProvider, (previous, next) {
       if (previous?.blocking != true && next.blocking) {
         FocusManager.instance.primaryFocus?.unfocus();
-      }
-      if (previous?.loadingPopularity == true &&
-          !next.loadingPopularity &&
-          _sort == GameSort.popular) {
-        setState(_resetPage);
       }
     });
     final state = ref.watch(gameListProvider);
@@ -234,7 +224,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
                       onPressed: () => showAboutDialog(
                         context: context,
                         applicationName: 'Switch 할인 트래커 KR',
-                        applicationVersion: '1.7.0',
+                        applicationVersion: '1.7.1',
                         applicationIcon: const Icon(
                           Icons.sports_esports_rounded,
                           color: Color(0xffe60012),
@@ -479,23 +469,15 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                             _sort = value;
                                             _resetPage();
                                           });
-                                          if (value == GameSort.popular) {
-                                            setState(
-                                              () => _browse = GameBrowse.sales,
-                                            );
-                                            unawaited(
-                                              controller.loadPopularity(),
-                                            );
-                                          } else {}
                                         }
                                       },
                                       items: GameSort.values
+                                          .where(
+                                            (sort) => sort != GameSort.popular,
+                                          )
                                           .map(
                                             (sort) => DropdownMenuItem(
                                               value: sort,
-                                              enabled:
-                                                  sort != GameSort.popular ||
-                                                  !state.loading,
                                               child: Text(
                                                 sort.label,
                                                 style: const TextStyle(
@@ -533,20 +515,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                       context,
                                     ).textTheme.bodySmall,
                                   ),
-                                ),
-                              ),
-                            if (_sort == GameSort.popular)
-                              SliverToBoxAdapter(
-                                child: _notice(
-                                  state.loadingPopularity
-                                      ? '한국 공식 다운로드 순위 확인 중'
-                                      : '${state.popularityError == null ? '' : '${state.popularityError}\n'}한국 공식 다운로드 순위${state.popularityPeriod == null ? '' : ' · ${state.popularityPeriod}'} · 유료 · 기종별 · 현재 할인 상품만',
-                                  icon: Icons.trending_up_rounded,
-                                  action: state.popularityError == null
-                                      ? null
-                                      : () => unawaited(
-                                          controller.loadPopularity(),
-                                        ),
                                 ),
                               ),
                             if (state.error != null && state.games.isEmpty)
@@ -589,10 +557,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                             ? '조건에 맞는 게임이 없어요'
                                             : wishlist
                                             ? '관심 있는 할인 게임을 추가해 보세요'
-                                            : _sort == GameSort.popular
-                                            ? state.popularityPeriod == null
-                                                  ? '한국 순위를 불러오면 할인 상품을 표시해요'
-                                                  : '현재 할인 중인 한국 순위 상품이 없어요'
                                             : switch (_browse) {
                                                 GameBrowse.sales =>
                                                   '현재 할인 게임이 없어요',
@@ -668,8 +632,6 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                                 child: GameCard(
                                                   key: ValueKey(game.id),
                                                   game: game,
-                                                  showPopularityRank:
-                                                      _sort == GameSort.popular,
                                                   now: now,
                                                   favorite: state.favorites
                                                       .containsKey(game.id),
@@ -780,9 +742,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
                                 Semantics(
                                   liveRegion: true,
                                   child: Text(
-                                    state.loadingPopularity
-                                        ? '한국 공식 다운로드 순위 확인 중'
-                                        : state.savingFavorite
+                                    state.savingFavorite
                                         ? '관심 게임 저장 중'
                                         : state.progress?.label ??
                                               '전체 게임 목록 확인 중',
