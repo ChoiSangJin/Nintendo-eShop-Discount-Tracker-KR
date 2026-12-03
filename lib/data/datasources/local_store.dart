@@ -43,10 +43,29 @@ abstract interface class PriceCheckpointStore {
   Future<void> savePriceBatch(List<GameItem> games);
 }
 
+abstract interface class EditionCacheStore {
+  Future<Map<String, dynamic>> readEditionCache();
+  Future<void> saveEditionCache(Map<String, dynamic> value);
+}
+
 class HiveLocalStore
-    implements LocalStore, CoordinatedStore, PriceCheckpointStore {
+    implements
+        LocalStore,
+        CoordinatedStore,
+        PriceCheckpointStore,
+        EditionCacheStore {
   HiveLocalStore(this.cache, this.favorites, this.titles, {this.database});
   final CatalogDatabase? database;
+  @override
+  Future<Map<String, dynamic>> readEditionCache() async => database != null
+      ? database!.readEditionCache()
+      : Map<String, dynamic>.from(
+          cache.get('edition_catalog_v1') as Map? ?? {},
+        );
+  @override
+  Future<void> saveEditionCache(Map<String, dynamic> value) => database != null
+      ? database!.saveEditionCache(value)
+      : cache.put('edition_catalog_v1', value);
   dynamic get _snapshot =>
       database?.snapshot ?? cache.get('catalog_snapshot_v3');
   Future<void> _writeSnapshot(Map<String, dynamic> value) => database == null

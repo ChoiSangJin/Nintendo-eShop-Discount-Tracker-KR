@@ -32,6 +32,21 @@ DateTime? parseDate(dynamic value) =>
 
 enum GamePlatform { switch1, switch2, unknown }
 
+enum GameProductKind { application, bundle, dlc, upgrade, unknown }
+
+class GameComponent {
+  const GameComponent(this.id, this.name, this.kind);
+  final String id, name;
+  final GameProductKind kind;
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'kind': kind.name};
+  factory GameComponent.fromJson(Map<String, dynamic> json) => GameComponent(
+    json['id'] as String,
+    json['name'] as String,
+    GameProductKind.values.where((k) => k.name == json['kind']).firstOrNull ??
+        GameProductKind.unknown,
+  );
+}
+
 class GameItem {
   const GameItem({
     required this.id,
@@ -52,6 +67,8 @@ class GameItem {
     this.publisher,
     this.supportedLanguages = const [],
     this.releaseUndecided = false,
+    this.productKind = GameProductKind.application,
+    this.components = const [],
   });
 
   final String id;
@@ -76,6 +93,17 @@ class GameItem {
   final String? publisher;
   final List<String> supportedLanguages;
   final bool releaseUndecided;
+  final GameProductKind productKind;
+  final List<GameComponent> components;
+  bool get includesBaseGame =>
+      components.any((c) => c.kind == GameProductKind.application);
+  String get productLabel => switch (productKind) {
+    GameProductKind.application => '본편',
+    GameProductKind.bundle => includesBaseGame ? '본편 포함 세트' : '세트',
+    GameProductKind.dlc => '추가 콘텐츠',
+    GameProductKind.upgrade => '업그레이드',
+    GameProductKind.unknown => '구성 미확인',
+  };
   bool get supportsKorean => supportedLanguages.any(
     (language) => ['korean', 'ko', '한국어'].contains(language.toLowerCase()),
   );
@@ -93,8 +121,14 @@ class GameItem {
     ).isAfter(DateTime.utc(korea.year, korea.month, korea.day));
   }
 
-  String? get storeUrl =>
-      isStoreId(id) ? 'https://store.nintendo.co.kr/$id' : null;
+  String? get storeUrl => !isStoreId(id)
+      ? null
+      : switch (productKind) {
+          GameProductKind.bundle => 'https://ec.nintendo.com/KR/ko/bundles/$id',
+          GameProductKind.dlc ||
+          GameProductKind.upgrade => 'https://ec.nintendo.com/KR/ko/aocs/$id',
+          _ => 'https://store.nintendo.co.kr/$id',
+        };
   String? get detailsUrl => storeUrl ?? catalogSourceUrl(sourceUrl);
 
   GamePlatform get platform => switch (hardware.trim().toLowerCase()) {
@@ -154,6 +188,8 @@ class GameItem {
     publisher: publisher,
     supportedLanguages: supportedLanguages,
     releaseUndecided: releaseUndecided,
+    productKind: productKind,
+    components: components,
   );
 
   GameItem withPopularityRank(int? rank, {String? source}) =>
@@ -191,6 +227,8 @@ class GameItem {
       publisher: publisher,
       supportedLanguages: supportedLanguages,
       releaseUndecided: releaseUndecided,
+      productKind: productKind,
+      components: components,
     );
   }
 
@@ -222,6 +260,9 @@ class GameItem {
           (json['supportedLanguages'] as List?)?.whereType<String>().toList() ??
           const [],
       releaseUndecided: json['releaseUndecided'] == true,
+      productKind: json['id'].toString().startsWith('700700')
+          ? GameProductKind.bundle
+          : GameProductKind.application,
     );
   }
 
@@ -272,6 +313,8 @@ class GameItem {
     'publisher': publisher,
     'supportedLanguages': supportedLanguages,
     'releaseUndecided': releaseUndecided,
+    'productKind': productKind.name,
+    'components': components.map((c) => c.toJson()).toList(),
   };
 
   factory GameItem.fromJson(Map<String, dynamic> json) => GameItem(
@@ -295,5 +338,16 @@ class GameItem {
       json['supportedLanguages'] as List? ?? [],
     ),
     releaseUndecided: json['releaseUndecided'] == true,
+    productKind:
+        GameProductKind.values
+            .where((k) => k.name == json['productKind'])
+            .firstOrNull ??
+        ((json['id'] as String).startsWith('700700')
+            ? GameProductKind.bundle
+            : GameProductKind.application),
+    components: (json['components'] as List? ?? [])
+        .whereType<Map>()
+        .map((c) => GameComponent.fromJson(Map<String, dynamic>.from(c)))
+        .toList(),
   );
 }

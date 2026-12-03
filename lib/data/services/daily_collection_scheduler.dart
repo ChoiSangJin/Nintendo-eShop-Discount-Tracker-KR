@@ -35,6 +35,8 @@ void dailyCollectionDispatcher() {
           ) >=
           2;
       return state.complete &&
+          (state.editionPending == null || state.editionPending == 0) &&
+          state.editionError == null &&
           state.storageError == null &&
           !DailyCollectionPolicy.isDue(
             DateTime.now().toUtc(),

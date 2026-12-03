@@ -6,6 +6,7 @@ import '../../domain/models/game_item.dart';
 import '../../domain/models/popularity_index.dart';
 import '../datasources/korean_title_resolver.dart';
 import '../datasources/catalog_products.dart';
+import '../datasources/edition_catalog.dart';
 
 class CatalogProgress {
   const CatalogProgress(this.label, this.completed, this.total);
@@ -66,15 +67,43 @@ abstract class GameRepository {
   });
 }
 
-class NintendoGameRepository implements GameRepository {
+abstract interface class EditionGameRepository {
+  Future<EditionCollection> collectEditions(
+    List<GameItem> games, {
+    Set<String> priorityIds = const {},
+    bool priorityOnly = false,
+    int maxBases = 100,
+    void Function(int, int)? onProgress,
+  });
+}
+
+class NintendoGameRepository implements GameRepository, EditionGameRepository {
   NintendoGameRepository(
     this.dio,
     this.titles, {
     this.priceRequestInterval = const Duration(milliseconds: 250),
+    this.editions,
   });
   final Dio dio;
   final KoreanTitleResolver titles;
   final Duration priceRequestInterval;
+  final EditionCatalog? editions;
+  @override
+  Future<EditionCollection> collectEditions(
+    List<GameItem> games, {
+    Set<String> priorityIds = const {},
+    bool priorityOnly = false,
+    int maxBases = 100,
+    void Function(int, int)? onProgress,
+  }) async => editions == null
+      ? const EditionCollection([], 0)
+      : editions!.collect(
+          games,
+          priorityIds: priorityIds,
+          priorityOnly: priorityOnly,
+          maxBases: maxBases,
+          onProgress: onProgress,
+        );
   DateTime _nextPriceRequest = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _waitForPriceSlot() async {

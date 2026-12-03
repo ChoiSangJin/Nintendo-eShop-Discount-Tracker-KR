@@ -17,8 +17,12 @@ class CollectionStatusButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(gameListProvider);
-    final failed = state.error != null || state.storageError != null;
-    final issue = failed || state.catalogRefreshFailed;
+    final failed =
+        state.error != null ||
+        state.storageError != null ||
+        state.editionError != null;
+    final issue =
+        failed || state.catalogRefreshFailed || (state.editionPending ?? 0) > 0;
     final active = state.loading || state.loadingPriority;
     return IconButton(
       tooltip: '갱신 상태',
@@ -67,7 +71,10 @@ class CollectionStatusButton extends ConsumerWidget {
                     (a, b) => a == null || b.isAfter(a) ? b : a,
                   );
               final error =
-                  state.storageError ?? state.error ?? store.collectionError;
+                  state.storageError ??
+                  state.error ??
+                  state.editionError ??
+                  store.collectionError;
               return AlertDialog(
                 title: const Text('갱신 상태'),
                 content: SingleChildScrollView(
@@ -107,6 +114,19 @@ class CollectionStatusButton extends ConsumerWidget {
                         const Text(
                           '일부 게임 목록 미확인 · 확인된 신규·변경 정보는 반영하고 기존 게임은 유지합니다.',
                         ),
+                      ],
+                      if (state.editionPending != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          state.editionPending == 0
+                              ? '본편 포함 에디션 · 당일 관계 확인 완료'
+                              : '본편 포함 에디션 · ${state.editionPending}개 본편의 관계 미확인 · 다음 수집에서 이어서 확인합니다.',
+                        ),
+                      ],
+                      if (state.editionError != null &&
+                          state.editionError != error) ...[
+                        const SizedBox(height: 12),
+                        Text(state.editionError!),
                       ],
                       if (error != null) ...[
                         const SizedBox(height: 12),

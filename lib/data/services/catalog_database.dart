@@ -110,6 +110,38 @@ class CatalogDatabase {
     snapshot = value;
   }
 
+  Future<Map<String, dynamic>> readEditionCache() => _retryBusy(() async {
+    final rows = await db.query(
+      'state',
+      where: 'key = ?',
+      whereArgs: ['edition_catalog_v1'],
+    );
+    if (rows.isEmpty) return {};
+    return Map<String, dynamic>.from(
+      jsonDecode(rows.single['value'] as String) as Map,
+    );
+  });
+
+  Future<void> saveEditionCache(Map<String, dynamic> value) => _retryBusy(
+    () => db.transaction((tx) async {
+      final rows = await tx.query(
+        'state',
+        where: 'key = ?',
+        whereArgs: ['lease'],
+      );
+      if (_owner == null ||
+          rows.isEmpty ||
+          (jsonDecode(rows.single['value'] as String) as Map)['owner'] !=
+              _owner) {
+        throw StateError('Collection lease was replaced');
+      }
+      await tx.insert('state', {
+        'key': 'edition_catalog_v1',
+        'value': jsonEncode(value),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }),
+  );
+
   static const _priceKeys = [
     'regularPrice',
     'discountPrice',
