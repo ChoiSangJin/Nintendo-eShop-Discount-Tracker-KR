@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:switch_sale_tracker/data/datasources/edition_catalog.dart';
@@ -15,6 +16,61 @@ class _Cache implements EditionCacheStore {
 }
 
 void main() {
+  test(
+    'live hundred applications use five accepted twenty-item KR batches',
+    () async {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+      );
+      addTearDown(dio.close);
+      final snapshot =
+          jsonDecode(await File('assets/data/catalog.json').readAsString())
+              as Map;
+      final games = (snapshot['games'] as List)
+          .cast<Map>()
+          .map((g) => GameItem.fromJson(Map<String, dynamic>.from(g)))
+          .where(
+            (g) =>
+                isStoreId(g.id) && g.productKind == GameProductKind.application,
+          )
+          .take(100)
+          .toList();
+      expect(games.length, 100);
+      var posts = 0;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (o, h) {
+            if (o.method == 'POST') {
+              posts++;
+              final variables = o.data['variables'] as Map;
+              expect(
+                variables.entries
+                    .where((e) => e.key.toString().startsWith('id'))
+                    .length,
+                20,
+              );
+              expect(variables['id0'], isA<int>());
+            }
+            h.next(o);
+          },
+        ),
+      );
+      final elapsed = Stopwatch()..start();
+      final result = await EditionCatalog(dio, _Cache()).collect(games);
+      expect(result.error, isNull);
+      expect(result.pending, 0);
+      expect(posts, 5);
+      // ignore: avoid_print
+      print(
+        '100 real KR applications, 5 GraphQL batches, ${result.games.length} bundles, ${elapsed.elapsedMilliseconds}ms including config',
+      );
+    },
+    skip: Platform.environment['RUN_EDITION_LIVE'] != '1',
+  );
+
   test(
     'live official web configuration names the Nintendo edition endpoint',
     () async {

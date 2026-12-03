@@ -75,7 +75,6 @@ class EditionCatalog {
               __typename
               ... on ApplicationItem { nsUid formalName }
               ... on DlcItem { nsUid formalName }
-              ... on BundleItem { nsUid formalName }
             }
           }
         }
@@ -273,7 +272,8 @@ class EditionCatalog {
               'country': 'KR',
               'language': 'ko',
               'shopId': 3,
-              for (var i = 0; i < batch.length; i++) 'id$i': batch[i].id,
+              for (var i = 0; i < batch.length; i++)
+                'id$i': int.parse(batch[i].id),
             },
           },
           options: Options(headers: {'X-Nintendo-Savanna-Client-Id': clientId}),

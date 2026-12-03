@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/datasources/korean_title_resolver.dart';
@@ -215,6 +216,18 @@ class GameListController extends StateNotifier<GameListState> {
   final Set<String> _favoriteWrites = {};
   PopularityIndex? _popularity;
   bool _refreshing = false;
+  bool _priorityQueued = false;
+  void _runQueuedPriority() {
+    if (mounted &&
+        _priorityQueued &&
+        !_refreshing &&
+        !state.loadingPopularity &&
+        !state.savingFavorite) {
+      _priorityQueued = false;
+      unawaited(refreshPriority());
+    }
+  }
+
   DateTime? _catalogAt;
   DateTime? _catalogProcessedAt;
   final Set<String> _visibleIds = {};
@@ -310,7 +323,10 @@ class GameListController extends StateNotifier<GameListState> {
   }
 
   Future<void> refreshPriority() async {
-    if (_refreshing || state.loadingPopularity || state.savingFavorite) return;
+    if (_refreshing || state.loadingPopularity || state.savingFavorite) {
+      _priorityQueued = true;
+      return;
+    }
     _refreshing = true;
     final coordinated = store is CoordinatedStore
         ? store as CoordinatedStore
@@ -333,6 +349,7 @@ class GameListController extends StateNotifier<GameListState> {
         if (acquired) await coordinated?.endCollection();
       } finally {
         _refreshing = false;
+        _runQueuedPriority();
       }
     }
   }
@@ -394,7 +411,7 @@ class GameListController extends StateNotifier<GameListState> {
         editionError: result.error == null
             ? null
             : '에디션 목록 · ${collectionFailureMessage(result.error!, prices: false)}',
-        clearEditionError: result.error == null && result.pending == 0,
+        clearEditionError: result.error == null,
       );
       // Catalog metadata is durable before the new edition's price is queried.
       // No price or popularity rank is ever copied from its base game.
@@ -477,6 +494,7 @@ class GameListController extends StateNotifier<GameListState> {
       } finally {
         _refreshing = false;
         if (mounted) state = state.copyWith(loadingPopularity: false);
+        _runQueuedPriority();
       }
     }
   }
@@ -725,6 +743,7 @@ class GameListController extends StateNotifier<GameListState> {
       } finally {
         _refreshing = false;
         if (mounted) state = state.copyWith(loading: false);
+        _runQueuedPriority();
       }
     }
   }
@@ -808,6 +827,7 @@ class GameListController extends StateNotifier<GameListState> {
     } finally {
       _favoriteWrites.remove(game.id);
       if (mounted) state = state.copyWith(savingFavorite: false);
+      _runQueuedPriority();
     }
   }
 }

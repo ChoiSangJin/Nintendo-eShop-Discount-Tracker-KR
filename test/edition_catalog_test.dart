@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,7 +48,7 @@ Map<String, dynamic> application(String id, {bool withBundle = false}) => {
 List<String> queriedIds(RequestOptions o) => (o.data['variables'] as Map)
     .entries
     .where((e) => e.key.toString().startsWith('id'))
-    .map((e) => e.value as String)
+    .map((e) => e.value.toString())
     .toList();
 Map<String, dynamic> graphResponse(
   List<String> ids, {
@@ -72,9 +73,96 @@ class MemoryEditionCache implements EditionCacheStore {
   }
 }
 
+class QueuedEditionRepository extends FakeRepository
+    implements EditionGameRepository {
+  final priorities = <Set<String>>[];
+  final discovered = Completer<void>();
+  @override
+  Future<EditionCollection> collectEditions(
+    List<GameItem> games, {
+    Set<String> priorityIds = const {},
+    bool priorityOnly = false,
+    int maxBases = 100,
+    void Function(int, int)? onProgress,
+  }) async {
+    if (priorityOnly) {
+      priorities.add({...priorityIds});
+      if (!discovered.isCompleted) discovered.complete();
+    }
+    return const EditionCollection([], 0);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  test(
+    'search during a whole refresh queues edition discovery for the latest page once',
+    () async {
+      final now = DateTime.now().toUtc();
+      final first = exampleGame();
+      final second = exampleGame(id: '70010000000002');
+      final store = MemoryStore();
+      await store.saveGames([first, second], now);
+      final repo = QueuedEditionRepository()
+        ..pending = Completer<List<GameItem>>();
+      final controller = GameListController(repo, store);
+      addTearDown(controller.dispose);
+      final collecting = controller.refresh();
+      await Future<void>.delayed(Duration.zero);
+      controller.setPriorityIds([first.id]);
+      await controller.refreshPriority();
+      controller.setPriorityIds([second.id]);
+      await controller.refreshPriority();
+      expect(repo.priorities, isEmpty);
+      repo.pending!.complete([first, second]);
+      await collecting;
+      await repo.discovered.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(repo.priorities, [
+        {second.id},
+      ]);
+      expect(repo.catalogCalls, 1);
+    },
+  );
+
+  test(
+    'captured official KR response preserves numeric IDs and exact edition composition',
+    () async {
+      final snapshot =
+          jsonDecode(
+                await File(
+                  'test/fixtures/kr_edition_relations.json',
+                ).readAsString(),
+              )
+              as Map;
+      final applications = snapshot['data']['item'] as Map;
+      final games = <GameItem>[];
+      for (final raw in applications.values.cast<Map>()) {
+        expect(raw['nsUid'], isA<int>());
+        final base = GameItem(
+          id: raw['nsUid'].toString(),
+          name: raw['formalName'] as String,
+          originalName: raw['formalName'] as String,
+        );
+        games.addAll(EditionCatalog.parseApplication(raw, base));
+      }
+      expect(games.map((g) => g.id).toSet(), {
+        '70070000028960',
+        '70070000028959',
+        '70070000030781',
+      });
+      final premium = games.singleWhere((g) => g.id == '70070000028960');
+      expect(
+        premium.components
+            .singleWhere((c) => c.kind == GameProductKind.application)
+            .id,
+        '70010000100152',
+      );
+      expect(premium.components.length, 10);
+    },
+  );
 
   test(
     'public configuration is read from escaped official page, never a product constant',
@@ -174,6 +262,7 @@ void main() {
               isFalse,
             );
             expect(o.data['variables']['country'], 'KR');
+            expect(o.data['variables']['id0'], isA<int>());
             h.resolve(Response(requestOptions: o, data: graphResponse(ids)));
           },
         ),
