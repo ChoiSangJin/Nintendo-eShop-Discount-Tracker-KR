@@ -113,7 +113,10 @@ void main() {
         expect(store.games[1].name, '이번에 누락된 기존 게임');
         expect(store.catalogFetchedAt, oldAt);
         expect(controller.state.catalogRefreshFailed, isTrue);
-        expect(controller.state.error, failPrices ? isNotNull : isNull);
+        expect(
+          controller.state.error,
+          failPrices ? isNotNull : contains('스토어 할인 목록'),
+        );
         expect(store.cachedAt, failPrices ? oldAt : isNot(oldAt));
         controller.dispose();
         final restored = GameListController(FakeRepository(), store);
