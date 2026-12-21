@@ -30,7 +30,9 @@ void main() {
         dio.interceptors.add(
           InterceptorsWrapper(
             onRequest: (o, h) {
-              if (o.uri.path == '/kr/api/software') {
+              if (o.uri.path == '/digital/sale') {
+                h.resolve(Response(requestOptions: o, data: ''));
+              } else if (o.uri.path == '/kr/api/software') {
                 h.resolve(
                   Response(
                     requestOptions: o,

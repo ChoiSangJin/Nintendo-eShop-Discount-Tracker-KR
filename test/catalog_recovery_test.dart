@@ -20,7 +20,17 @@ void main() {
         dio.interceptors.add(
           InterceptorsWrapper(
             onRequest: (options, handler) {
-              if (options.uri.path == '/kr/api/software') {
+              if (options.uri.path == '/digital/sale') {
+                handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    response: Response(
+                      requestOptions: options,
+                      statusCode: 503,
+                    ),
+                  ),
+                );
+              } else if (options.uri.path == '/kr/api/software') {
                 catalogCalls++;
                 if (metadataOffline) {
                   handler.reject(
@@ -88,7 +98,7 @@ void main() {
         expect(priceCalls, 1);
         expect(controller.state.games.first.name, '검증한 전체 목록');
         expect(controller.state.games.first.discountPrice, 20000);
-        expect(controller.state.error, isNull);
+        expect(controller.state.error, contains('스토어 할인 목록'));
         expect(controller.state.catalogRefreshFailed, isTrue);
         expect(store.games.first.id, '70010000000001');
         expect(store.catalogFetchedAt, at);
@@ -111,7 +121,14 @@ void main() {
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) {
-            if (options.uri.path == '/kr/api/software') {
+            if (options.uri.path == '/digital/sale') {
+              handler.reject(
+                DioException(
+                  requestOptions: options,
+                  response: Response(requestOptions: options, statusCode: 503),
+                ),
+              );
+            } else if (options.uri.path == '/kr/api/software') {
               handler.resolve(
                 Response(
                   requestOptions: options,
