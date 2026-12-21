@@ -37,6 +37,26 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
+  test('reopens a multi-megabyte catalog saved in one SQLite value', () async {
+    final dir = await Directory.systemTemp.createTemp('catalog-large-');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}/catalog.db';
+    final text = List.filled(300000, '할인🎮').join();
+    final writer = await CatalogDatabase.open(
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    await writer.save({'games': [], 'payload': text});
+    await writer.close();
+
+    final reader = await CatalogDatabase.open(
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    addTearDown(reader.close);
+    expect(reader.snapshot!['payload'], text);
+  });
+
   test(
     'opening the foreground database recovers while a background transaction is committing',
     () async {
