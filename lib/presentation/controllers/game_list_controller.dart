@@ -129,7 +129,9 @@ class GameListState {
 
   bool get busy => loading || loadingPopularity || savingFavorite;
   bool get blocking =>
-      (loading && !complete) || loadingPopularity || savingFavorite;
+      (loading && !complete && games.isEmpty) ||
+      loadingPopularity ||
+      savingFavorite;
   GameListState copyWith({
     List<GameItem>? games,
     Map<String, GameItem>? favorites,
@@ -276,6 +278,30 @@ class GameListController extends StateNotifier<GameListState> {
         state = state.copyWith(storageError: '확인된 가격을 기기에 저장하지 못했습니다.');
       }
       rethrow;
+    }
+  }
+
+  Future<void> _applyStoreSales(List<GameItem> priced) async {
+    if (!mounted) throw StateError('할인 목록 갱신이 취소되었습니다.');
+    final now = _clock().toUtc();
+    final merged = {for (final game in state.games) game.id: game};
+    var metadataChanged = false;
+    for (final game in priced) {
+      final previous = merged[game.id];
+      if (previous != null || game.saleActiveAt(now)) {
+        merged[game.id] = game;
+        metadataChanged |=
+            previous == null || previous.hardware != game.hardware;
+      }
+    }
+    if (metadataChanged) {
+      state = state.copyWith(games: _ranked(merged.values.toList()));
+      await _saveCache();
+      await _syncFavorites(priced);
+    } else {
+      await _applyPriceBatch(
+        priced.where((game) => merged.containsKey(game.id)).toList(),
+      );
     }
   }
 
@@ -586,12 +612,35 @@ class GameListController extends StateNotifier<GameListState> {
         _catalogAttempts.add(now);
         await coordinated?.recordCatalogAttempt(now);
       }
+      final sales = !resumePrices && repository is StoreSaleGameRepository
+          ? repository as StoreSaleGameRepository
+          : null;
       final priceSince = (force || fullCatalog) && !resumePrices
-          ? null
+          ? (sales != null ? now : null)
           : DailyCollectionPolicy.boundary(now);
       pricePhase = reuseMetadata;
       void progress(CatalogProgress progress) {
         if (mounted) state = state.copyWith(progress: progress);
+      }
+
+      String? salesError;
+      if (sales != null) {
+        progress(const CatalogProgress('스토어 할인 확인 중', 0, 0));
+        try {
+          await sales.collectStoreSales(
+            cached: state.games,
+            onPrices: _applyStoreSales,
+            onProgress: progress,
+          );
+        } on Object catch (error) {
+          final cause = error is PriceRefreshException ? error.cause : error;
+          if (cause is DioException &&
+              [403, 429].contains(cause.response?.statusCode)) {
+            rethrow;
+          }
+          salesError = '스토어 할인 목록 일부를 확인하지 못했습니다.';
+        }
+        if (!mounted) return;
       }
 
       List<GameItem> games;
@@ -701,7 +750,8 @@ class GameListController extends StateNotifier<GameListState> {
         complete: true,
         cached: false,
         updatedAt: _clock().toUtc(),
-        clearError: true,
+        error: salesError,
+        clearError: salesError == null,
       );
       await _saveCache();
       await _syncFavorites(ranked);

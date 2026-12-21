@@ -30,7 +30,9 @@ void main() {
         dio.interceptors.add(
           InterceptorsWrapper(
             onRequest: (o, h) {
-              if (o.uri.path == '/kr/api/software') {
+              if (o.uri.path == '/digital/sale') {
+                h.resolve(Response(requestOptions: o, data: ''));
+              } else if (o.uri.path == '/kr/api/software') {
                 h.resolve(
                   Response(
                     requestOptions: o,
@@ -111,7 +113,10 @@ void main() {
         expect(store.games[1].name, '이번에 누락된 기존 게임');
         expect(store.catalogFetchedAt, oldAt);
         expect(controller.state.catalogRefreshFailed, isTrue);
-        expect(controller.state.error, failPrices ? isNotNull : isNull);
+        expect(
+          controller.state.error,
+          failPrices ? isNotNull : contains('스토어 할인 목록'),
+        );
         expect(store.cachedAt, failPrices ? oldAt : isNot(oldAt));
         controller.dispose();
         final restored = GameListController(FakeRepository(), store);

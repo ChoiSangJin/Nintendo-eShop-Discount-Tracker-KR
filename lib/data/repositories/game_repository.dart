@@ -7,6 +7,7 @@ import '../../domain/models/popularity_index.dart';
 import '../datasources/korean_title_resolver.dart';
 import '../datasources/catalog_products.dart';
 import '../datasources/edition_catalog.dart';
+import '../datasources/store_sales.dart';
 
 class CatalogProgress {
   const CatalogProgress(this.label, this.completed, this.total);
@@ -77,7 +78,16 @@ abstract interface class EditionGameRepository {
   });
 }
 
-class NintendoGameRepository implements GameRepository, EditionGameRepository {
+abstract interface class StoreSaleGameRepository {
+  Future<void> collectStoreSales({
+    required List<GameItem> cached,
+    required PriceBatchCallback onPrices,
+    ProgressCallback? onProgress,
+  });
+}
+
+class NintendoGameRepository
+    implements GameRepository, EditionGameRepository, StoreSaleGameRepository {
   NintendoGameRepository(
     this.dio,
     this.titles, {
@@ -150,6 +160,70 @@ class NintendoGameRepository implements GameRepository, EditionGameRepository {
       priceSince: priceSince,
       priorityIds: priorityIds,
     );
+  }
+
+  @override
+  Future<void> collectStoreSales({
+    required List<GameItem> cached,
+    required PriceBatchCallback onPrices,
+    ProgressCallback? onProgress,
+  }) async {
+    final store = StoreSales(dio);
+    final known = {for (final game in cached) game.id: game};
+    final seen = <String>{};
+    final first = await store.page(1);
+    var pages = (first.total / StoreSales.pageSize).ceil();
+    var completed = 0;
+    var countChanged = false;
+    final missingPrices = <String>{};
+    for (var start = 1; start <= pages; start += 4) {
+      final batch = await Future.wait([
+        for (var number = start; number < min(start + 4, pages + 1); number++)
+          if (number == 1) Future.value(first) else store.page(number),
+      ]);
+      final games = <GameItem>[];
+      for (final page in batch) {
+        countChanged |= page.total != first.total;
+        pages = max(pages, (page.total / StoreSales.pageSize).ceil());
+        for (final game in page.games) {
+          if (seen.add(game.id)) games.add(known[game.id] ?? game);
+        }
+      }
+      try {
+        await refreshPrices(
+          games,
+          onPrices: (priced) async {
+            final verified = [...priced];
+            final now = DateTime.now().toUtc();
+            final missingPlatforms = [
+              for (var index = 0; index < priced.length; index++)
+                if (priced[index].platform == GamePlatform.unknown &&
+                    priced[index].saleActiveAt(now))
+                  index,
+            ];
+            for (var start = 0; start < missingPlatforms.length; start += 4) {
+              await Future.wait(
+                missingPlatforms.skip(start).take(4).map((index) async {
+                  verified[index] = await store.resolvePlatform(priced[index]);
+                }),
+              );
+            }
+            await onPrices(verified);
+          },
+        );
+      } on PriceRefreshException catch (error) {
+        if (error.cause is! MissingPriceException) rethrow;
+        missingPrices.addAll(error.failedIds);
+      }
+      completed += batch.length;
+      onProgress?.call(CatalogProgress('스토어 할인 확인 중', completed, pages));
+    }
+    if (missingPrices.isNotEmpty) {
+      throw PriceRefreshException(missingPrices, const MissingPriceException());
+    }
+    if (countChanged) {
+      throw const FormatException('확인 중 스토어 할인 목록이 변경되었습니다.');
+    }
   }
 
   Future<List<GameItem>> fetchMetadata({ProgressCallback? onProgress}) async {
