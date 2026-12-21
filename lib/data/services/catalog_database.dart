@@ -37,8 +37,13 @@ class CatalogDatabase {
       ),
     );
     final result = CatalogDatabase(db);
-    await result.reload();
-    return result;
+    try {
+      await result.reload();
+      return result;
+    } on Object {
+      await db.close();
+      rethrow;
+    }
   }
 
   // Never block sqflite's shared native queue while another connection needs
@@ -56,17 +61,31 @@ class CatalogDatabase {
     }
   }
 
-  Future<void> reload() => _retryBusy(() async {
-    final rows = await db.query(
-      'state',
-      where: 'key = ?',
-      whereArgs: ['catalog'],
+  // Android transports query results through a bounded CursorWindow. Keep each
+  // row small even when the JSON was already saved as one multi-megabyte value.
+  // One query reads all chunks from the same SQLite snapshot.
+  Future<Map<String, dynamic>?> _readDocument(String key) async {
+    final rows = await db.rawQuery(
+      '''
+      WITH RECURSIVE offsets(position, size) AS (
+        SELECT 1, length(value) FROM state WHERE key = ?
+        UNION ALL
+        SELECT position + 65536, size FROM offsets
+        WHERE position + 65536 <= size
+      )
+      SELECT substr(value, position, 65536) AS chunk
+      FROM offsets JOIN state ON key = ?
+      ORDER BY position
+      ''',
+      [key, key],
     );
-    snapshot = rows.isEmpty
-        ? null
-        : Map<String, dynamic>.from(
-            jsonDecode(rows.single['value'] as String) as Map,
-          );
+    if (rows.isEmpty) return null;
+    final json = rows.map((row) => row['chunk'] as String).join();
+    return Map<String, dynamic>.from(jsonDecode(json) as Map);
+  }
+
+  Future<void> reload() => _retryBusy(() async {
+    snapshot = await _readDocument('catalog');
     if (snapshot != null) {
       final patches = await db.query(
         'state',
@@ -110,17 +129,8 @@ class CatalogDatabase {
     snapshot = value;
   }
 
-  Future<Map<String, dynamic>> readEditionCache() => _retryBusy(() async {
-    final rows = await db.query(
-      'state',
-      where: 'key = ?',
-      whereArgs: ['edition_catalog_v1'],
-    );
-    if (rows.isEmpty) return {};
-    return Map<String, dynamic>.from(
-      jsonDecode(rows.single['value'] as String) as Map,
-    );
-  });
+  Future<Map<String, dynamic>> readEditionCache() =>
+      _retryBusy(() async => await _readDocument('edition_catalog_v1') ?? {});
 
   Future<void> saveEditionCache(Map<String, dynamic> value) => _retryBusy(
     () => db.transaction((tx) async {
