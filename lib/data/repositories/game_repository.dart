@@ -171,52 +171,61 @@ class NintendoGameRepository
     final store = StoreSales(dio);
     final known = {for (final game in cached) game.id: game};
     final seen = <String>{};
-    final first = await store.page(1);
-    var pages = (first.total / StoreSales.pageSize).ceil();
+    final platforms = [GamePlatform.switch2, GamePlatform.switch1, null];
+    final firstPages = await Future.wait(
+      platforms.map((platform) => store.page(1, platform: platform)),
+    );
+    int pageCount(int total) => (total / StoreSales.pageSize).ceil();
+    final missingPrices = <String>{};
     var completed = 0;
     var countChanged = false;
-    final missingPrices = <String>{};
-    for (var start = 1; start <= pages; start += 4) {
-      final batch = await Future.wait([
-        for (var number = start; number < min(start + 4, pages + 1); number++)
-          if (number == 1) Future.value(first) else store.page(number),
-      ]);
-      final games = <GameItem>[];
-      for (final page in batch) {
-        countChanged |= page.total != first.total;
-        pages = max(pages, (page.total / StoreSales.pageSize).ceil());
-        for (final game in page.games) {
-          if (seen.add(game.id)) games.add(known[game.id] ?? game);
-        }
-      }
-      try {
-        await refreshPrices(
-          games,
-          onPrices: (priced) async {
-            final verified = [...priced];
-            final now = DateTime.now().toUtc();
-            final missingPlatforms = [
-              for (var index = 0; index < priced.length; index++)
-                if (priced[index].platform == GamePlatform.unknown &&
-                    priced[index].saleActiveAt(now))
-                  index,
-            ];
-            for (var start = 0; start < missingPlatforms.length; start += 4) {
-              await Future.wait(
-                missingPlatforms.skip(start).take(4).map((index) async {
-                  verified[index] = await store.resolvePlatform(priced[index]);
-                }),
+    final classified = firstPages[0].total + firstPages[1].total;
+    final catalogCount = classified == firstPages[2].total ? 2 : 3;
+    var totalPages = firstPages
+        .take(catalogCount)
+        .fold(0, (total, page) => total + pageCount(page.total));
+    for (var catalog = 0; catalog < catalogCount; catalog++) {
+      final first = firstPages[catalog];
+      final platform = platforms[catalog];
+      var pages = pageCount(first.total);
+      for (var start = 1; start <= pages; start += 4) {
+        final batch = await Future.wait([
+          for (var number = start; number < min(start + 4, pages + 1); number++)
+            if (number == 1)
+              Future.value(first)
+            else
+              store.page(number, platform: platform),
+        ]);
+        final games = <GameItem>[];
+        for (final page in batch) {
+          countChanged |= page.total != first.total;
+          final expanded = max(pages, pageCount(page.total));
+          totalPages += expanded - pages;
+          pages = expanded;
+          for (final game in page.games) {
+            if (!seen.add(game.id)) continue;
+            final old = known[game.id];
+            if (old == null) {
+              games.add(game);
+            } else if (game.platform != GamePlatform.unknown &&
+                old.platform != game.platform) {
+              games.add(
+                GameItem.fromJson({...old.toJson(), 'hardware': game.hardware}),
               );
+            } else {
+              games.add(old);
             }
-            await onPrices(verified);
-          },
-        );
-      } on PriceRefreshException catch (error) {
-        if (error.cause is! MissingPriceException) rethrow;
-        missingPrices.addAll(error.failedIds);
+          }
+        }
+        try {
+          await refreshPrices(games, onPrices: onPrices);
+        } on PriceRefreshException catch (error) {
+          if (error.cause is! MissingPriceException) rethrow;
+          missingPrices.addAll(error.failedIds);
+        }
+        completed += batch.length;
+        onProgress?.call(CatalogProgress('스토어 할인 확인 중', completed, totalPages));
       }
-      completed += batch.length;
-      onProgress?.call(CatalogProgress('스토어 할인 확인 중', completed, pages));
     }
     if (missingPrices.isNotEmpty) {
       throw PriceRefreshException(missingPrices, const MissingPriceException());

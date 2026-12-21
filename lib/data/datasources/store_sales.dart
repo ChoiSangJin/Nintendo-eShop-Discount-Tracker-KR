@@ -9,13 +9,33 @@ class StoreSales {
   static const pageSize = 24;
   static const _url = 'https://store.nintendo.co.kr/digital/sale';
 
-  Future<({List<GameItem> games, int total})> page(int number) async {
+  Future<({List<GameItem> games, int total})> page(
+    int number, {
+    GamePlatform? platform,
+  }) async {
+    final filter = switch (platform) {
+      GamePlatform.switch1 => '4678',
+      GamePlatform.switch2 => '4679',
+      _ => null,
+    };
+    final hardware = switch (platform) {
+      GamePlatform.switch1 => 'Nintendo Switch',
+      GamePlatform.switch2 => 'Nintendo Switch 2',
+      _ => null,
+    };
     final response = await dio.get<String>(
       _url,
-      queryParameters: {'p': number},
+      queryParameters: {'p': number, 'label_platform': ?filter},
       options: Options(responseType: ResponseType.plain),
     );
     final document = html.parse(response.data);
+    if (filter != null &&
+        document.querySelector(
+              '.filter-current [data-container="label_platform"][data-value="$filter"]',
+            ) ==
+            null) {
+      throw const FormatException('스토어 할인 목록의 기종 필터를 확인하지 못했습니다.');
+    }
     final counts = document
         .querySelectorAll('.toolbar-number')
         .take(3)
@@ -58,7 +78,9 @@ class StoreSales {
           'nsuid': id,
           'title': title,
           'hardwareCategory':
-              card.querySelector('.label_platform')?.text.trim() ?? '',
+              hardware ??
+              card.querySelector('.label_platform')?.text.trim() ??
+              '',
           'imageHero': {
             'url': card
                 .querySelector('.product-image-photo')
@@ -71,24 +93,5 @@ class StoreSales {
       }).toList(),
       total: counts[2]!,
     );
-  }
-
-  Future<GameItem> resolvePlatform(GameItem game) async {
-    try {
-      final response = await dio.get<String>(
-        'https://store.nintendo.co.kr/${game.id}',
-        options: Options(responseType: ResponseType.plain),
-      );
-      final hardware = html
-          .parse(response.data)
-          .querySelector('.label_platform_attr .product-attribute-val')
-          ?.text
-          .trim();
-      return hardware == null || hardware.isEmpty
-          ? game
-          : GameItem.fromJson({...game.toJson(), 'hardware': hardware});
-    } on Exception {
-      return game;
-    }
   }
 }

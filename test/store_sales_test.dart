@@ -19,36 +19,40 @@ void main() {
             final Object data;
             switch (options.uri.path) {
               case '/digital/sale':
+                final filter = options.queryParameters['label_platform'];
+                final ids = [
+                  if (filter != '4678') id,
+                  if (filter != '4679') '70010000000001',
+                ];
                 data =
                     '''
-              <span class="toolbar-number">1</span>
-              <span class="toolbar-number">1</span>
-              <span class="toolbar-number">1</span>
-              <div class="product-item-info">
-                <div class="category-product-item-released">발매 25.6.5</div>
-                <a class="product-item-link" href="https://store.nintendo.co.kr/$id">
-                  사이버펑크 2077: 얼티밋 에디션
-                </a>
-              </div>
-            ''';
+                  <div class="filter-current">
+                    <div data-container="label_platform" data-value="$filter"></div>
+                  </div>
+                  <span class="toolbar-number">1</span>
+                  <span class="toolbar-number">${ids.length}</span>
+                  <span class="toolbar-number">${ids.length}</span>
+                  ${ids.map((product) => '''
+                    <div class="product-item-info">
+                      <div class="category-product-item-released">발매 25.6.5</div>
+                      <a class="product-item-link" href="https://store.nintendo.co.kr/$product">
+                        ${product == id ? '사이버펑크 2077: 얼티밋 에디션' : 'Switch 게임'}
+                      </a>
+                    </div>
+                  ''').join()}
+                ''';
               case '/v1/price':
-                expect(options.queryParameters['ids'], id);
+                final requested = options.queryParameters['ids'] as String;
                 expect(options.queryParameters['country'], 'KR');
                 data = {
                   'prices': [
                     {
-                      'title_id': int.parse(id),
+                      'title_id': int.parse(requested),
                       'regular_price': {'raw_value': '89900'},
                       'discount_price': {'raw_value': '35900'},
                     },
                   ],
                 };
-              case '/$id':
-                data = '''
-              <div class="label_platform_attr">
-                <div class="product-attribute-val">Nintendo Switch 2</div>
-              </div>
-            ''';
               default:
                 fail('Unexpected request ${options.uri}');
             }
@@ -65,7 +69,11 @@ void main() {
         cached: const [],
         onPrices: (games) async => priced.addAll(games),
       );
-      final game = priced.single;
+      final game = priced.first;
+      expect(priced.map((game) => game.platform), [
+        GamePlatform.switch2,
+        GamePlatform.switch1,
+      ]);
       expect(game.id, id);
       expect(game.name, '사이버펑크 2077: 얼티밋 에디션');
       expect(game.platform, GamePlatform.switch2);

@@ -48,7 +48,7 @@ Codex 클라우드 활성화는 [환경 안내](docs/cloud-setup.md)를 사용�
 
 ## 현재 공식 데이터 경로
 
-한국 닌텐도 스토어의 [할인 목록](https://store.nintendo.co.kr/digital/sale)도 수집합니다. 일반 카탈로그에 없는 상품을 발견하면 한국 공식 가격 API로 현재 할인을 확인하고, 확인된 묶음부터 검색과 할인 목록에 병합합니다. 저장된 목록은 수집 중에도 사용할 수 있습니다. 할인 목록에 예약 판매 상품도 있으므로 실제 할인가는 가격 API를 기준으로 표시합니다.
+한국 닌텐도 스토어의 [할인 목록](https://store.nintendo.co.kr/digital/sale)에서 공식 Switch 2 및 Switch 기종 필터를 사용하며 Switch 2를 먼저 수집합니다. 일반 카탈로그에 없는 상품을 발견하면 한국 공식 가격 API로 현재 할인을 확인하고, 확인된 묶음부터 검색과 할인 목록에 병합합니다. 저장된 목록은 수집 중에도 사용할 수 있습니다. 할인 목록에 예약 판매 상품도 있으므로 실제 할인가는 가격 API를 기준으로 표시합니다.
 
 [원본 명세](docs/user-spec.md)의 예전 할인 검색 API는 종료되어 사용하지 않습니다. 앱은 공식 한국 카탈로그에서 확인한 정보를 기존 목록에 병합해 먼저 표시하고, 한국 가격을 별도로 갱신합니다. 스토어 연결이 미확인인 공식 항목도 검색 목록에서 보존합니다.
 
@@ -79,7 +79,7 @@ python3 tool/create_signing_key.py
 bash tool/build_release.sh
 ```
 
-빌드 스크립트는 분석·테스트 후 `flutter build apk --release --target-platform android-arm64 --split-per-abi`를 실행합니다. 디버그 키로 릴리스를 서명하지 않으며, 네이티브 ABI·APK 서명을 검사하고 SHA-256 파일을 생성합니다. 결과는 `dist/switch-sale-tracker-kr-arm64-v1.7.2.apk`와 `.apk.sha256`입니다. v1.5.0~v1.7.1과 같은 서명키를 사용하므로 업데이트 설치가 가능합니다. v1.4.4 이하에서 넘어오면 서명키 변경으로 재설치가 필요합니다. 다른 CPU용 라이브러리가 없어 범용 APK보다 작습니다. 32비트 전용 기기·x86 에뮬레이터에서는 설치할 수 없습니다.
+빌드 스크립트는 분석·테스트 후 `flutter build apk --release --target-platform android-arm64 --split-per-abi`를 실행합니다. 디버그 키로 릴리스를 서명하지 않으며, 네이티브 ABI·APK 서명을 검사하고 SHA-256 파일을 생성합니다. 결과는 `dist/switch-sale-tracker-kr-arm64-v1.7.3.apk`와 `.apk.sha256`입니다. v1.5.0~v1.7.2과 같은 서명키를 사용하므로 업데이트 설치가 가능합니다. v1.4.4 이하에서 넘어오면 서명키 변경으로 재설치가 필요합니다. 다른 CPU용 라이브러리가 없어 범용 APK보다 작습니다. 32비트 전용 기기·x86 에뮬레이터에서는 설치할 수 없습니다.
 
 CI는 PR·main에서 분석·테스트합니다. 수동 실행하는 `release.yml`을 사용하려면 저장소 **Settings → Secrets and variables → Actions**에 현재 릴리스 키의 다음 값을 안전하게 등록해야 합니다.
 
