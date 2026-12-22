@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'data/services/daily_collection_scheduler.dart';
+import 'data/services/daily_collection_policy.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'data/datasources/local_store.dart';
@@ -12,10 +13,29 @@ Future<void> main() async {
   try {
     final store = await HiveLocalStore.open();
     // A scheduling failure must not prevent access to saved games.
-    unawaited(DailyCollectionScheduler.initialize().catchError((Object _) {}));
+    final scheduler = DailyCollectionScheduler.initialize();
+    unawaited(
+      scheduler
+          .then((_) async {
+            final retry = await store.readPriceRetry();
+            if (retry != null) {
+              await DailyCollectionScheduler.scheduleRetry(
+                retry.at,
+                CollectionRetryKind.prices,
+              );
+            }
+          })
+          .catchError((Object _) {}),
+    );
     runApp(
       ProviderScope(
-        overrides: [localStoreProvider.overrideWithValue(store)],
+        overrides: [
+          localStoreProvider.overrideWithValue(store),
+          scheduleCollectionRetryProvider.overrideWithValue((at, kind) async {
+            await scheduler;
+            await DailyCollectionScheduler.scheduleRetry(at, kind);
+          }),
+        ],
         child: const TrackerApp(),
       ),
     );

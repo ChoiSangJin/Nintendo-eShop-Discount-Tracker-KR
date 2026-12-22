@@ -33,9 +33,102 @@ NintendoGameRepository repository(Dio dio, LocalStore store) =>
       priceRequestInterval: Duration.zero,
     );
 
+class _RetryStore extends MemoryStore implements PriceRetryStore {
+  PriceRetry? retry;
+
+  @override
+  Future<PriceRetry?> readPriceRetry() async => retry;
+
+  @override
+  Future<void> writePriceRetry(PriceRetry? value) async => retry = value;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  test(
+    'a new controller waits for Retry-After and resumes only unchecked prices',
+    () async {
+      final store = _RetryStore();
+      var now = DateTime.now().toUtc();
+      final old = now.subtract(const Duration(days: 1));
+      final games = List.generate(
+        31,
+        (i) => exampleGame(id: '${70010000000000 + i}', priceCheckedAt: old),
+      );
+      await store.saveGames(games, old, catalogAt: now);
+      final scheduled = <(DateTime, CollectionRetryKind)>[];
+      final calls = <List<String>>[];
+      final dio = Dio();
+      addTearDown(dio.close);
+      var fail = true;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.uri.path == '/digital/sale') {
+              handler.resolve(Response(requestOptions: request, data: ''));
+              return;
+            }
+            final batch = ids(request);
+            calls.add(batch);
+            if (fail && batch.contains(games.last.id)) {
+              handler.reject(
+                DioException(
+                  requestOptions: request,
+                  type: DioExceptionType.badResponse,
+                  response: Response(
+                    requestOptions: request,
+                    statusCode: 429,
+                    headers: Headers.fromMap({
+                      'retry-after': ['60'],
+                    }),
+                  ),
+                ),
+              );
+            } else {
+              handler.resolve(
+                Response(requestOptions: request, data: prices(batch)),
+              );
+            }
+          },
+        ),
+      );
+      GameListController controller() => GameListController(
+        repository(dio, store),
+        store,
+        clock: () => now,
+        scheduleCollectionRetry: (at, kind) async => scheduled.add((at, kind)),
+      );
+      final first = controller();
+      await first.refresh();
+      expect(first.state.error, contains('HTTP 429'));
+      expect(scheduled, [
+        (now.add(const Duration(minutes: 1)), CollectionRetryKind.prices),
+      ]);
+      expect(
+        store.games.where((game) => game.priceCheckedAt != old),
+        hasLength(30),
+      );
+      first.dispose();
+
+      final resumed = controller();
+      addTearDown(resumed.dispose);
+      fail = false;
+      calls.clear();
+      await resumed.refresh(force: false);
+      expect(calls, isEmpty);
+      now = now.add(const Duration(seconds: 61));
+      await resumed.refresh(force: false, prioritizeVisible: false);
+      expect(calls, [
+        [games.last.id],
+      ]);
+      expect(resumed.state.priceRetryAt, isNull);
+      expect(store.retry, isNull);
+      expect(resumed.state.error, isNull);
+      expect(resumed.state.updatedAt, now);
+    },
+  );
 
   test('reopens a multi-megabyte catalog saved in one SQLite value', () async {
     final dir = await Directory.systemTemp.createTemp('catalog-large-');

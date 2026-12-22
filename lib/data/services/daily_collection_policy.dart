@@ -1,3 +1,5 @@
+enum CollectionRetryKind { prices, editions }
+
 /// Korea has a fixed UTC+09:00 offset and no daylight saving time.
 class DailyCollectionPolicy {
   static const koreaOffset = Duration(hours: 9);

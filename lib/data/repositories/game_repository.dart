@@ -541,7 +541,11 @@ class NintendoGameRepository
         } on DioException catch (error) {
           // Respect blocking/rate limits by stopping new requests. WorkManager
           // backs off; already persisted batches remain reusable.
-          if ([403, 429].contains(error.response?.statusCode)) rethrow;
+          if ([403, 429].contains(error.response?.statusCode) ||
+              (error.response?.statusCode == 503 &&
+                  error.response?.headers.value('retry-after') != null)) {
+            rethrow;
+          }
           if (attempt >= 1) rethrow;
           await Future<void>.delayed(const Duration(milliseconds: 500));
         }
@@ -565,7 +569,10 @@ class NintendoGameRepository
           consecutiveFailures++;
           if (consecutiveFailures >= 4) limited = true;
           if (error is DioException &&
-              [403, 429].contains(error.response?.statusCode)) {
+              ([403, 429].contains(error.response?.statusCode) ||
+                  (error.response?.statusCode == 503 &&
+                      error.response?.headers.value('retry-after') != null))) {
+            firstError = error;
             limited = true;
           }
           continue;
