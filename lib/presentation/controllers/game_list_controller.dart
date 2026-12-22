@@ -484,8 +484,9 @@ class GameListController extends StateNotifier<GameListState> {
     final source = repository;
     if (source is! EditionGameRepository ||
         state.games.isEmpty ||
-        (state.editionRetryAt?.isAfter(_clock().toUtc()) ?? false))
+        (state.editionRetryAt?.isAfter(_clock().toUtc()) ?? false)) {
       return;
+    }
     try {
       final all = {...state.favorites, for (final g in state.games) g.id: g};
       final visible = _pricePriorityIds();
