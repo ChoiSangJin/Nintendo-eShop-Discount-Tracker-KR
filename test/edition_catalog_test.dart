@@ -312,7 +312,15 @@ void main() {
                 DioException(
                   requestOptions: o,
                   type: DioExceptionType.badResponse,
-                  response: Response(requestOptions: o, statusCode: 429),
+                  response: Response(
+                    requestOptions: o,
+                    statusCode: 429,
+                    headers: Headers.fromMap({
+                      'retry-after': [
+                        HttpDate.format(now.add(const Duration(seconds: 90))),
+                      ],
+                    }),
+                  ),
                 ),
               );
               return;
@@ -333,10 +341,11 @@ void main() {
       final first = await source().collect(games);
       expect(first.error, isA<DioException>());
       expect(first.pending, 5);
+      expect(first.retryAt, now.add(const Duration(seconds: 90)));
       final waiting = await source().collect(games);
       expect((waiting.error as DioException).response?.statusCode, 429);
       expect(batches.length, 2);
-      now = now.add(const Duration(minutes: 31));
+      now = now.add(const Duration(seconds: 91));
       fail = false;
       expect((await source().collect(games)).pending, 0);
       expect(batches.length, 3);
@@ -448,6 +457,7 @@ void main() {
           InterceptorsWrapper(
             onRequest: (o, h) {
               if (o.method == 'POST') {
+                expect(priceRequests, isNotEmpty);
                 h.resolve(
                   Response(
                     requestOptions: o,

@@ -320,6 +320,22 @@ class CatalogDatabase {
     );
   }
 
+  Future<Map<String, dynamic>?> readPriceRetry() =>
+      _retryBusy(() => _readDocument('price_retry'));
+
+  Future<void> writePriceRetry(Map<String, String>? retry) => _retryBusy(
+    () async {
+      if (retry == null) {
+        await db.delete('state', where: 'key = ?', whereArgs: ['price_retry']);
+      } else {
+        await db.insert('state', {
+          'key': 'price_retry',
+          'value': jsonEncode(retry),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    },
+  );
+
   Future<DateTime?> get lastAttempt async {
     final rows = await db.query(
       'state',

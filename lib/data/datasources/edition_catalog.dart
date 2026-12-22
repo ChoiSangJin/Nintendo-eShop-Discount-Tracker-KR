@@ -2,13 +2,15 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import '../../domain/models/game_item.dart';
 import '../services/daily_collection_policy.dart';
+import '../services/collection_failure.dart';
 import 'local_store.dart';
 
 class EditionCollection {
-  const EditionCollection(this.games, this.pending, {this.error});
+  const EditionCollection(this.games, this.pending, {this.error, this.retryAt});
   final List<GameItem> games;
   final int pending;
   final Object? error;
+  final DateTime? retryAt;
 }
 
 /// Read-only product relations. Recommendations and name matching are never
@@ -223,15 +225,20 @@ class EditionCatalog {
     final attemptedAt = parseDate(
       cache[priorityOnly ? 'failureAt' : 'attemptedAt'],
     );
-    if (candidates.isEmpty ||
-        (attemptedAt != null &&
-            !attemptedAt.isAfter(now) &&
-            now.difference(attemptedAt) < DailyCollectionPolicy.retryDelay)) {
+    final failedAt = parseDate(cache['failureAt']);
+    final retryAt =
+        parseDate(cache['retryAt']) ??
+        failedAt?.add(DailyCollectionPolicy.retryDelay);
+    final nextAttempt = failedAt != null && retryAt != null
+        ? retryAt
+        : attemptedAt?.add(DailyCollectionPolicy.retryDelay);
+    if (candidates.isEmpty || (nextAttempt?.isAfter(now) ?? false)) {
       final pending = remaining();
       return EditionCollection(
         saved(),
         pending,
         error: pending == 0 ? null : _cachedFailure(cache),
+        retryAt: pending == 0 ? null : retryAt,
       );
     }
     final selected = candidates.take(max(0, min(maxBases, 6000))).toList();
@@ -321,13 +328,19 @@ class EditionCatalog {
         cache.remove('failureAt');
         cache.remove('failureType');
         cache.remove('failureStatus');
+        cache.remove('retryAt');
         await store.saveEditionCache(cache);
         await onCheckpoint?.call(saved());
         onProgress?.call(checked, selected.length);
       }
       return EditionCollection(saved(), remaining());
     } on Object catch (error) {
-      cache['failureAt'] = now.toIso8601String();
+      final failed = clock().toUtc();
+      final retryAt =
+          collectionRetryAt(error, failed) ??
+          failed.add(DailyCollectionPolicy.retryDelay);
+      cache['failureAt'] = failed.toIso8601String();
+      cache['retryAt'] = retryAt.toIso8601String();
       cache.remove('failureType');
       cache.remove('failureStatus');
       if (error is DioException) {
@@ -340,7 +353,12 @@ class EditionCatalog {
         cache.remove('configAt');
       }
       await store.saveEditionCache(cache);
-      return EditionCollection(saved(), remaining(), error: error);
+      return EditionCollection(
+        saved(),
+        remaining(),
+        error: error,
+        retryAt: retryAt,
+      );
     }
   }
 }

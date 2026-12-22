@@ -34,11 +34,16 @@ final gameRepositoryProvider = Provider<GameRepository>((ref) {
         : null,
   );
 });
+final scheduleCollectionRetryProvider =
+    Provider<Future<void> Function(DateTime, CollectionRetryKind)?>(
+      (ref) => null,
+    );
 final gameListProvider =
     StateNotifierProvider<GameListController, GameListState>(
       (ref) => GameListController(
         ref.watch(gameRepositoryProvider),
         ref.watch(localStoreProvider),
+        scheduleCollectionRetry: ref.watch(scheduleCollectionRetryProvider),
       ),
     );
 
@@ -102,6 +107,9 @@ class GameListState {
     this.savingFavorite = false,
     this.editionPending,
     this.editionError,
+    this.priceRetryAt,
+    this.priceFailureAt,
+    this.editionRetryAt,
   });
   final List<GameItem> games;
   final Map<String, GameItem> favorites;
@@ -113,6 +121,7 @@ class GameListState {
   final String? error, storageError, popularityError;
   final int? editionPending;
   final String? editionError;
+  final DateTime? priceRetryAt, priceFailureAt, editionRetryAt;
   final String query;
   final CatalogProgress? progress;
   String? get popularitySource {
@@ -155,6 +164,11 @@ class GameListState {
     int? editionPending,
     String? editionError,
     bool clearEditionError = false,
+    DateTime? priceRetryAt,
+    DateTime? priceFailureAt,
+    bool clearPriceRetry = false,
+    DateTime? editionRetryAt,
+    bool clearEditionRetry = false,
   }) => GameListState(
     games: games ?? this.games,
     favorites: favorites ?? this.favorites,
@@ -176,25 +190,36 @@ class GameListState {
     savingFavorite: savingFavorite ?? this.savingFavorite,
     editionPending: editionPending ?? this.editionPending,
     editionError: clearEditionError ? null : editionError ?? this.editionError,
+    priceRetryAt: clearPriceRetry ? null : priceRetryAt ?? this.priceRetryAt,
+    priceFailureAt: clearPriceRetry
+        ? null
+        : priceFailureAt ?? this.priceFailureAt,
+    editionRetryAt: clearEditionRetry
+        ? null
+        : editionRetryAt ?? this.editionRetryAt,
   );
 }
 
 class GameListController extends StateNotifier<GameListState> {
-  GameListController(this.repository, this.store, {DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now,
-      super(
-        GameListState(
-          games: store.readGames().map(_koreanRanksOnly).toList(),
-          complete: store.catalogComplete,
-          catalogRefreshFailed: store.catalogRefreshFailed,
-          favorites: {
-            for (final g in store.readFavorites()) g.id: _koreanRanksOnly(g),
-          },
-          updatedAt: store.cachedAt,
-          catalogCheckedAt: store.catalogCheckedAt,
-          error: store.collectionError,
-        ),
-      );
+  GameListController(
+    this.repository,
+    this.store, {
+    DateTime Function()? clock,
+    this.scheduleCollectionRetry,
+  }) : _clock = clock ?? DateTime.now,
+       super(
+         GameListState(
+           games: store.readGames().map(_koreanRanksOnly).toList(),
+           complete: store.catalogComplete,
+           catalogRefreshFailed: store.catalogRefreshFailed,
+           favorites: {
+             for (final g in store.readFavorites()) g.id: _koreanRanksOnly(g),
+           },
+           updatedAt: store.cachedAt,
+           catalogCheckedAt: store.catalogCheckedAt,
+           error: store.collectionError,
+         ),
+       );
   final GameRepository repository;
   final LocalStore store;
   final DateTime Function() _clock;
@@ -305,8 +330,69 @@ class GameListController extends StateNotifier<GameListState> {
     }
   }
 
+  final Future<void> Function(DateTime, CollectionRetryKind)?
+  scheduleCollectionRetry;
+  PriceRetry? _priceRetry;
+
+  Future<void> _loadPriceRetry() async {
+    final storage = store;
+    if (storage is! PriceRetryStore) return;
+    _priceRetry = await (storage as PriceRetryStore).readPriceRetry();
+    if (mounted) {
+      state = state.copyWith(
+        priceRetryAt: _priceRetry?.at,
+        priceFailureAt: _priceRetry?.failedAt,
+        clearPriceRetry: _priceRetry == null,
+      );
+    }
+  }
+
+  Future<void> _setPriceRetry(PriceRetry? retry) async {
+    _priceRetry = retry;
+    if (mounted) {
+      state = state.copyWith(
+        priceRetryAt: retry?.at,
+        priceFailureAt: retry?.failedAt,
+        clearPriceRetry: retry == null,
+      );
+    }
+    final storage = store;
+    if (storage is PriceRetryStore) {
+      await (storage as PriceRetryStore).writePriceRetry(retry);
+    }
+  }
+
+  bool _waitingForPriceRetry(DateTime now) =>
+      _priceRetry?.at.isAfter(now) ?? false;
+
+  Future<void> _queuePriceRetry(Object error, DateTime since) async {
+    final failedAt = _clock().toUtc();
+    final at = collectionRetryAt(error, failedAt);
+    try {
+      if (at == null) {
+        if (_priceRetry != null) await _setPriceRetry(null);
+        return;
+      }
+      await _setPriceRetry((at: at, since: since, failedAt: failedAt));
+      await _scheduleRetry(at, CollectionRetryKind.prices);
+    } on Object {
+      if (mounted) {
+        state = state.copyWith(storageError: '가격 재시도 일정을 저장하지 못했습니다.');
+      }
+    }
+  }
+
+  Future<void> _scheduleRetry(DateTime at, CollectionRetryKind kind) async {
+    try {
+      await scheduleCollectionRetry?.call(at, kind);
+    } on Object {
+      // The foreground timer and daily worker can still resume.
+    }
+  }
+
   Future<void> _refreshPriorityUnlocked() async {
     final now = _clock().toUtc();
+    if (_priceRetry != null) return;
     final ids = _pricePriorityIds();
     if (ids.isEmpty) return;
     final all = {...state.favorites, for (final g in state.games) g.id: g};
@@ -341,6 +427,7 @@ class GameListController extends StateNotifier<GameListState> {
     } on Object catch (error) {
       if (mounted) {
         state = state.copyWith(error: collectionFailureMessage(error));
+        await _queuePriceRetry(error, DailyCollectionPolicy.boundary(now));
         await _saveCache();
       }
     } finally {
@@ -364,8 +451,13 @@ class GameListController extends StateNotifier<GameListState> {
         if (!mounted || !acquired) return;
         _reloadSnapshot();
       }
+      await _loadPriceRetry();
       await _refreshPriorityUnlocked();
-      await _refreshEditionsUnlocked(priorityOnly: true, maxBases: 20);
+      await _refreshEditionsUnlocked(
+        priorityOnly: true,
+        maxBases: 20,
+        refreshEditionPrices: _priceRetry == null,
+      );
     } on Object {
       if (mounted) {
         state = state.copyWith(error: '화면 가격을 확인하지 못했습니다. 저장된 가격을 표시합니다.');
@@ -386,9 +478,15 @@ class GameListController extends StateNotifier<GameListState> {
     bool priorityOnly = false,
     int maxBases = 100,
     bool refreshEditionPrices = true,
+    bool propagatePriceFailure = false,
+    DateTime? priceSince,
   }) async {
     final source = repository;
-    if (source is! EditionGameRepository || state.games.isEmpty) return;
+    if (source is! EditionGameRepository ||
+        state.games.isEmpty ||
+        (state.editionRetryAt?.isAfter(_clock().toUtc()) ?? false)) {
+      return;
+    }
     try {
       final all = {...state.favorites, for (final g in state.games) g.id: g};
       final visible = _pricePriorityIds();
@@ -434,11 +532,18 @@ class GameListController extends StateNotifier<GameListState> {
       state = state.copyWith(
         games: _ranked(merged.values.toList()),
         editionPending: result.pending,
+        editionRetryAt: result.retryAt,
+        clearEditionRetry: result.retryAt == null,
         editionError: result.error == null
             ? null
             : '에디션 목록 · ${collectionFailureMessage(result.error!, prices: false)}',
         clearEditionError: result.error == null,
       );
+      if (result.retryAt case final at?) {
+        if (at.isAfter(_clock().toUtc())) {
+          await _scheduleRetry(at, CollectionRetryKind.editions);
+        }
+      }
       // Catalog metadata is durable before the new edition's price is queried.
       // No price or popularity rank is ever copied from its base game.
       if (result.games.isNotEmpty) await _saveCache();
@@ -455,13 +560,24 @@ class GameListController extends StateNotifier<GameListState> {
       if (refreshEditionPrices && targets.isNotEmpty) {
         final priced = await repository.refreshPrices(
           targets,
-          priceSince: DailyCollectionPolicy.boundary(_clock().toUtc()),
+          priceSince:
+              priceSince ?? DailyCollectionPolicy.boundary(_clock().toUtc()),
           onPrices: _applyPriceBatch,
           priorityIds: _pricePriorityIds,
         );
         await _applyPriceBatch(priced);
       }
       await _saveCache();
+    } on PriceRefreshException catch (error) {
+      if (propagatePriceFailure) rethrow;
+      if (mounted) {
+        state = state.copyWith(error: collectionFailureMessage(error));
+        await _queuePriceRetry(
+          error,
+          DailyCollectionPolicy.boundary(_clock().toUtc()),
+        );
+        await _saveCache();
+      }
     } on Object catch (error) {
       if (mounted) {
         state = state.copyWith(
@@ -530,6 +646,7 @@ class GameListController extends StateNotifier<GameListState> {
     bool fullCatalog = false,
     bool prioritizeVisible = true,
     bool resumePrices = false,
+    bool editionsOnly = false,
   }) async {
     if (_refreshing || state.loadingPopularity || state.savingFavorite) return;
     _refreshing = true;
@@ -538,6 +655,8 @@ class GameListController extends StateNotifier<GameListState> {
         : null;
     var acquired = false;
     var pricePhase = false;
+    var checkedEditions = false;
+    DateTime? retrySince;
     try {
       if (coordinated != null) {
         acquired = await coordinated.beginCollection();
@@ -549,15 +668,27 @@ class GameListController extends StateNotifier<GameListState> {
         _reloadSnapshot();
       }
       final now = _clock().toUtc();
+      if (store is PriceRetryStore) await _loadPriceRetry();
+      if (!mounted) return;
+      if (editionsOnly || _waitingForPriceRetry(now)) {
+        await _refreshEditionsUnlocked(
+          maxBases: prioritizeVisible ? 100 : 6000,
+          refreshEditionPrices: _priceRetry == null,
+        );
+        return;
+      }
       if (!force && prioritizeVisible && state.games.isNotEmpty) {
         await _refreshPriorityUnlocked();
       }
-      if (!mounted) return;
+      if (!mounted || _waitingForPriceRetry(now)) return;
+      final retry = _priceRetry;
+      final boundary = DailyCollectionPolicy.boundary(now);
       final processedAt =
           _catalogProcessedAt ??
           store.catalogProcessedAt ??
           store.catalogFetchedAt;
       final due =
+          retry != null ||
           !state.complete ||
           DailyCollectionPolicy.isDue(now, processedAt, state.updatedAt);
       if (!force && !fullCatalog) {
@@ -569,7 +700,8 @@ class GameListController extends StateNotifier<GameListState> {
           return;
         }
         final attemptedAt = await coordinated?.lastAutomaticAttempt;
-        if (attemptedAt != null &&
+        if (retry == null &&
+            attemptedAt != null &&
             !attemptedAt.isAfter(now) &&
             now.difference(attemptedAt) < DailyCollectionPolicy.retryDelay) {
           return;
@@ -607,17 +739,23 @@ class GameListController extends StateNotifier<GameListState> {
           !fullCatalog &&
           state.complete &&
           state.games.isNotEmpty &&
-          (force || !catalogDue || attempts >= 2);
+          (retry != null || force || !catalogDue || attempts >= 2);
       if (!reuseMetadata) {
         _catalogAttempts.add(now);
         await coordinated?.recordCatalogAttempt(now);
       }
-      final sales = !resumePrices && repository is StoreSaleGameRepository
+      final sales =
+          retry == null &&
+              !resumePrices &&
+              repository is StoreSaleGameRepository
           ? repository as StoreSaleGameRepository
           : null;
-      final priceSince = (force || fullCatalog) && !resumePrices
+      final priceSince = retry != null
+          ? (retry.since.isAfter(boundary) ? retry.since : boundary)
+          : (force || fullCatalog) && !resumePrices
           ? (sales != null ? now : null)
-          : DailyCollectionPolicy.boundary(now);
+          : boundary;
+      retrySince = priceSince ?? now;
       pricePhase = reuseMetadata;
       void progress(CatalogProgress progress) {
         if (mounted) state = state.copyWith(progress: progress);
@@ -634,8 +772,9 @@ class GameListController extends StateNotifier<GameListState> {
           );
         } on Object catch (error) {
           final cause = error is PriceRefreshException ? error.cause : error;
-          if (cause is DioException &&
-              [403, 429].contains(cause.response?.statusCode)) {
+          if (error is PriceRefreshException &&
+              collectionRetryAt(cause, now) != null) {
+            pricePhase = true;
             rethrow;
           }
           salesError = '스토어 할인 목록 일부를 확인하지 못했습니다.';
@@ -645,12 +784,6 @@ class GameListController extends StateNotifier<GameListState> {
 
       List<GameItem> games;
       try {
-        if (reuseMetadata && repository is EditionGameRepository) {
-          await _refreshEditionsUnlocked(
-            maxBases: prioritizeVisible ? 100 : 6000,
-            refreshEditionPrices: false,
-          );
-        }
         games = await repository.fetchCatalog(
           metadata: reuseMetadata ? state.games : null,
           onProgress: progress,
@@ -696,10 +829,6 @@ class GameListController extends StateNotifier<GameListState> {
               cached: true,
             );
             await _saveCache();
-            await _refreshEditionsUnlocked(
-              maxBases: prioritizeVisible ? 100 : 6000,
-              refreshEditionPrices: false,
-            );
             pricePhase = true;
             return state.games;
           },
@@ -719,10 +848,6 @@ class GameListController extends StateNotifier<GameListState> {
           catalogCheckedAt: now,
         );
         pricePhase = true;
-        await _refreshEditionsUnlocked(
-          maxBases: prioritizeVisible ? 100 : 6000,
-          refreshEditionPrices: false,
-        );
         games = await repository.refreshPrices(
           state.games,
           onProgress: progress,
@@ -749,33 +874,36 @@ class GameListController extends StateNotifier<GameListState> {
         games: ranked,
         complete: true,
         cached: false,
-        updatedAt: _clock().toUtc(),
         error: salesError,
         clearError: salesError == null,
       );
       await _saveCache();
       await _syncFavorites(ranked);
       if (!mounted) return;
-      final ids = ranked.map((g) => g.id).toSet();
+      checkedEditions = true;
+      await _refreshEditionsUnlocked(
+        maxBases: prioritizeVisible ? 100 : 6000,
+        propagatePriceFailure: true,
+        priceSince: retrySince,
+      );
+      if (!mounted) return;
+      final ids = state.games.map((g) => g.id).toSet();
       final absent = state.favorites.values
           .where((g) => !ids.contains(g.id))
           .toList();
       if (absent.isNotEmpty) {
-        try {
-          await _syncFavorites(
-            await repository.refreshPrices(
-              absent,
-              onPrices: _applyPriceBatch,
-              priceSince: priceSince,
-              priorityIds: _pricePriorityIds,
-            ),
-          );
-        } on Object catch (error) {
-          if (mounted) {
-            state = state.copyWith(error: collectionFailureMessage(error));
-          }
-        }
+        await _syncFavorites(
+          await repository.refreshPrices(
+            absent,
+            priceSince: priceSince,
+            priorityIds: _pricePriorityIds,
+          ),
+        );
       }
+      if (!mounted) return;
+      if (retry != null) await _setPriceRetry(null);
+      state = state.copyWith(updatedAt: _clock().toUtc());
+      await _saveCache();
     } on Object catch (error) {
       if (mounted) {
         state = state.copyWith(
@@ -786,7 +914,18 @@ class GameListController extends StateNotifier<GameListState> {
               : collectionFailureMessage(error, prices: pricePhase),
         );
       }
-      if (mounted) await _saveCache();
+      if (mounted) {
+        if (pricePhase && retrySince != null) {
+          await _queuePriceRetry(error, retrySince);
+        }
+        await _saveCache();
+        if (pricePhase && !checkedEditions) {
+          await _refreshEditionsUnlocked(
+            maxBases: prioritizeVisible ? 100 : 6000,
+            refreshEditionPrices: false,
+          );
+        }
+      }
     } finally {
       try {
         if (acquired) await coordinated?.endCollection();

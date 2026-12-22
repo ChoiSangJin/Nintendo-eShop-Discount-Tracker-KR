@@ -1,5 +1,41 @@
+import 'dart:io';
 import 'package:dio/dio.dart';
 import '../repositories/game_repository.dart';
+
+/// Earliest retry for a transient failure, honoring a server Retry-After.
+DateTime? collectionRetryAt(Object error, DateTime now) {
+  final cause = error is PriceRefreshException ? error.cause : error;
+  if (cause is! DioException) return null;
+  final status = cause.response?.statusCode;
+  if (status == 429 || status == 503) {
+    final header = cause.response?.headers.value('retry-after')?.trim();
+    if (header != null) {
+      final seconds = int.tryParse(header);
+      if (seconds != null && seconds >= 0) {
+        return now.add(Duration(seconds: seconds == 0 ? 1 : seconds));
+      }
+      try {
+        final at = HttpDate.parse(header);
+        if (at.isAfter(now)) return at;
+      } on HttpException {
+        // A malformed header falls back to the standard delay.
+      }
+    }
+  }
+  if (status == 403 || status == 429) {
+    return now.add(const Duration(minutes: 30));
+  }
+  return switch (cause.type) {
+    DioExceptionType.connectionError ||
+    DioExceptionType.connectionTimeout ||
+    DioExceptionType.sendTimeout ||
+    DioExceptionType.receiveTimeout => now.add(const Duration(minutes: 2)),
+    _ when status != null && status >= 500 => now.add(
+      const Duration(minutes: 5),
+    ),
+    _ => null,
+  };
+}
 
 /// Keep diagnostics useful without exposing response bodies or account data.
 String collectionFailureMessage(Object error, {bool prices = true}) {

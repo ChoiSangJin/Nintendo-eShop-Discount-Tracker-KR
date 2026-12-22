@@ -71,10 +71,7 @@ class CollectionStatusButton extends ConsumerWidget {
                     (a, b) => a == null || b.isAfter(a) ? b : a,
                   );
               final error =
-                  state.storageError ??
-                  state.error ??
-                  state.editionError ??
-                  store.collectionError;
+                  state.storageError ?? state.error ?? store.collectionError;
               return AlertDialog(
                 title: const Text('갱신 상태'),
                 content: SingleChildScrollView(
@@ -123,14 +120,29 @@ class CollectionStatusButton extends ConsumerWidget {
                               : '본편 포함 에디션 · ${state.editionPending}개 본편의 관계 미확인 · 다음 수집에서 이어서 확인합니다.',
                         ),
                       ],
-                      if (state.editionError != null &&
-                          state.editionError != error) ...[
+                      if (state.editionError != null) ...[
                         const SizedBox(height: 12),
                         Text(state.editionError!),
                       ],
+                      if (state.editionRetryAt case final at?) ...[
+                        const SizedBox(height: 12),
+                        Text('에디션 자동 재시도 예정 · ${koreanDate(at)} (한국 시간)'),
+                      ],
                       if (error != null) ...[
                         const SizedBox(height: 12),
-                        Text('최근 오류 · $error'),
+                        Text(
+                          state.priceFailureAt == null
+                              ? '최근 오류 · $error'
+                              : '가격 조회 오류 · ${koreanDate(state.priceFailureAt!)} · $error',
+                        ),
+                      ],
+                      if (state.priceRetryAt case final retryAt?) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          retryAt.isAfter(now)
+                              ? '가격 자동 재시도 예정 · ${koreanDate(retryAt)} (한국 시간)'
+                              : '가격 자동 재시도 대기 중 · 연결되는 대로 미확인 가격을 이어서 확인합니다.',
+                        ),
                       ],
                       const SizedBox(height: 16),
                       Text(
@@ -145,7 +157,10 @@ class CollectionStatusButton extends ConsumerWidget {
                 ),
                 actions: [
                   TextButton(
-                    onPressed: state.loading || state.loadingPriority
+                    onPressed:
+                        state.loading ||
+                            state.loadingPriority ||
+                            (state.priceRetryAt?.isAfter(now) ?? false)
                         ? null
                         : () {
                             Navigator.pop(dialogContext);
@@ -154,7 +169,10 @@ class CollectionStatusButton extends ConsumerWidget {
                     child: const Text('가격 재시도'),
                   ),
                   TextButton(
-                    onPressed: state.loading || state.loadingPriority
+                    onPressed:
+                        state.loading ||
+                            state.loadingPriority ||
+                            (state.priceRetryAt?.isAfter(now) ?? false)
                         ? null
                         : () {
                             Navigator.pop(dialogContext);

@@ -39,6 +39,13 @@ abstract interface class CoordinatedStore {
   Future<void> recordCatalogAttempt(DateTime at);
 }
 
+typedef PriceRetry = ({DateTime at, DateTime since, DateTime? failedAt});
+
+abstract interface class PriceRetryStore {
+  Future<PriceRetry?> readPriceRetry();
+  Future<void> writePriceRetry(PriceRetry? retry);
+}
+
 abstract interface class PriceCheckpointStore {
   Future<void> savePriceBatch(List<GameItem> games);
 }
@@ -53,9 +60,34 @@ class HiveLocalStore
         LocalStore,
         CoordinatedStore,
         PriceCheckpointStore,
+        PriceRetryStore,
         EditionCacheStore {
   HiveLocalStore(this.cache, this.favorites, this.titles, {this.database});
   final CatalogDatabase? database;
+  @override
+  Future<PriceRetry?> readPriceRetry() async {
+    final retry = await database?.readPriceRetry();
+    final at = parseDate(retry?['at']);
+    final since = parseDate(retry?['since']);
+    return at == null || since == null
+        ? null
+        : (at: at, since: since, failedAt: parseDate(retry?['failed_at']));
+  }
+
+  @override
+  Future<void> writePriceRetry(PriceRetry? retry) async {
+    await database?.writePriceRetry(
+      retry == null
+          ? null
+          : {
+              'at': retry.at.toIso8601String(),
+              'since': retry.since.toIso8601String(),
+              if (retry.failedAt case final failedAt?)
+                'failed_at': failedAt.toIso8601String(),
+            },
+    );
+  }
+
   @override
   Future<Map<String, dynamic>> readEditionCache() async => database != null
       ? database!.readEditionCache()
